@@ -189,7 +189,18 @@ export function computeBreakage(activationRows, cohortRows, period) {
   const windowEndIdx = monthIndex(period.end) - 13
   const datasetStartIdx = Math.min(...activationRows.map((r) => monthIndex(r.YearMonth)))
   if (windowEndIdx < datasetStartIdx) {
-    return { amount: 0, windowStart: indexToMonth(windowStartIdxRaw), windowEnd: indexToMonth(windowEndIdx), hasCohorts: false }
+    // 2026-12-16: `beforeData` — the cohorts expiring in this period were
+    // activated before the first month the data covers, so there is
+    // nothing to compute from. That is "not available", not a real zero:
+    // pages show N/A instead of ₹0 (see Overview/CardJourney breakage KPI).
+    return {
+      amount: 0,
+      windowStart: indexToMonth(windowStartIdxRaw),
+      windowEnd: indexToMonth(windowEndIdx),
+      hasCohorts: false,
+      beforeData: true,
+      datasetStart: indexToMonth(datasetStartIdx)
+    }
   }
   const windowStartIdx = Math.max(windowStartIdxRaw, datasetStartIdx)
   const activationTotal = sumBy(
@@ -204,7 +215,12 @@ export function computeBreakage(activationRows, cohortRows, period) {
     amount: Math.max(0, activationTotal - redeemedToDate),
     windowStart: indexToMonth(windowStartIdx),
     windowEnd: indexToMonth(windowEndIdx),
-    hasCohorts: true
+    hasCohorts: true,
+    // 2026-12-16: true when the 13-month-shifted window reaches back before
+    // the first activation month in the data, so the earliest expiring
+    // cohorts are not in the dataset and the amount covers only the
+    // part of the window that is. Pages say so in the sub-line.
+    truncated: windowStartIdxRaw < datasetStartIdx
   }
 }
 

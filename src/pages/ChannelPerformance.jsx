@@ -202,7 +202,18 @@ function ContributionCard({ label, thisVal, priorVal, accent, breakdown }) {
 }
 
 export default function ChannelPerformance() {
-  const { channelTransactionsRows, giftCardTransactionRows, filters } = useFilters()
+  const { channelTransactionsRows, giftCardTransactionRows, filters, options } = useFilters()
+
+  // 2026-12-16: the dashboard's own data window (every month the
+  // activation/redemption cubes cover — derived, never hardcoded). The
+  // channel file can reach back further than the gift-card cubes (it now
+  // starts Oct 2020 while the cubes start Apr 2025), and it can also end
+  // before or after them. Everything that sums or plots "this selection"
+  // stays inside this window; prior-year lookups still read the full
+  // channel file, since real earlier channel months are a legitimate
+  // comparison base for the market-only figures.
+  const dashMonthSet = useMemo(() => new Set(options.allMonths), [options.allMonths])
+  const chartRows = useMemo(() => channelTransactionsRows.filter((r) => dashMonthSet.has(r.YearMonth)), [channelTransactionsRows, dashMonthSet])
 
   // Page-local only — a useState, not a FilterContext filter, per the
   // request ("separate from the global filter bar ... doesn't affect any
@@ -277,9 +288,13 @@ export default function ChannelPerformance() {
   // convention FilterContext.jsx's own matches() implements — reused here
   // for FY/Month instead of re-deriving a third copy of it.
   const selectedMonths = useMemo(() => {
-    const allMonths = [...new Set(channelTransactionsRows.map((r) => r.YearMonth))].sort()
+    // 2026-12-16: months with no channel row (the channel file ends before
+    // the gift-card cubes) are kept in the window on purpose — they render
+    // as "—" rather than silently shrinking the selection — but months
+    // outside the dashboard's own data window are not offered at all.
+    const allMonths = [...new Set(options.allMonths)].sort()
     return allMonths.filter((m) => isShown(filters.fy, fyOf(m)) && isShown(filters.month, m))
-  }, [channelTransactionsRows, filters.fy, filters.month])
+  }, [options.allMonths, filters.fy, filters.month])
 
   // 2026-08-29: `windowCurrentMonths` — the single "which window is active
   // right now" concept every metric on this page reads, same formula
@@ -327,6 +342,28 @@ export default function ChannelPerformance() {
     () => windowPriorMonths.length > 0 && windowPriorMonths.every((m) => datasetMonthSet.has(m)),
     [windowPriorMonths, datasetMonthSet]
   )
+  // 2026-12-16: the gift-card side needs its OWN completeness check. The
+  // channel file reaches back to 2020, but gift-card redemptions only exist
+  // inside the dashboard window, so a prior-year window that is complete for
+  // channels can still be missing every gift-card month (or half of them) —
+  // summing the part that exists would hand back a fabricated growth %.
+  const gcPriorOk = useMemo(
+    () => priorWindowComplete && windowPriorMonths.every((m) => dashMonthSet.has(m)),
+    [priorWindowComplete, windowPriorMonths, dashMonthSet]
+  )
+  // Months in the current window that have no channel row yet (the channel
+  // file can end before the gift-card cubes do). Market figures cover only
+  // the months that exist; gift-card ratios against the market are computed
+  // on those same months so numerator and denominator stay on one footing.
+  const channelMissingMonths = useMemo(
+    () => windowCurrentMonths.filter((m) => !datasetMonthSet.has(m)),
+    [windowCurrentMonths, datasetMonthSet]
+  )
+  const channelCommonCurrent = useMemo(
+    () => windowCurrentMonths.filter((m) => datasetMonthSet.has(m)),
+    [windowCurrentMonths, datasetMonthSet]
+  )
+  const channelCommonPrior = useMemo(() => oneYearEarlier(channelCommonCurrent), [channelCommonCurrent])
 
   // Section 1 — the 4 real booking channels only. channelTransactionsRows
   // is exposed UNFILTERED by FilterContext.jsx (see its own doc comments)
@@ -334,19 +371,9 @@ export default function ChannelPerformance() {
   // month sets that reach on both sides of whatever FY/Month happens to be
   // selected — sumForMonths (reused from lib/comparisons.js, same
   // null-when-no-match convention every other comparison in this app
-  // relies on) is exactly the primitive built for that. `totalThis`/
-  // `totalPrior` here are the whole-market (all 4 channels, NOT limited by
-  // "Channels Shown") blended totals — still needed as the denominator for
-  // Gift Card's own "% of Total Market" below, which is a market-wide
-  // question independent of which channel ROWS happen to be toggled
-  // visible in the table.
-  const { totalThis, totalPrior } = useMemo(
-    () => ({
-      totalThis: sumForMonths(channelTransactionsRows, 'Total', windowCurrentMonths),
-      totalPrior: priorWindowComplete ? sumForMonths(channelTransactionsRows, 'Total', windowPriorMonths) : null
-    }),
-    [channelTransactionsRows, windowCurrentMonths, windowPriorMonths, priorWindowComplete]
-  )
+  // relies on) is exactly the primitive built for that. (The whole-market
+  // Total that Gift Card's "% of Total Market" divides by is summed inside
+  // `giftCard` below, on the months that have channel data.)
 
   // One row per real channel-transaction month — used by monthSections
   // below for direct per-month lookups (each section pairs exactly one
@@ -447,17 +474,21 @@ export default function ChannelPerformance() {
   // not two independently-anchored copies of "current period"). Prior-side
   // values are gated on `priorWindowComplete` (see its own doc comment).
   const giftCard = useMemo(() => {
-    const thisVal = sumForMonths(giftCardTransactionRows, 'RedemptionCount', windowCurrentMonths)
-    const priorVal = priorWindowComplete ? sumForMonths(giftCardTransactionRows, 'RedemptionCount', windowPriorMonths) : null
-    const pvrinoxThis = sumForMonths(channelTransactionsRows, 'PVRINOX', windowCurrentMonths)
-    const pvrinoxPrior = priorWindowComplete ? sumForMonths(channelTransactionsRows, 'PVRINOX', windowPriorMonths) : null
+    // Numerator and denominator both cover only months that have a channel
+    // row (channelCommonCurrent/Prior) — see channelMissingMonths above.
+    const thisVal = sumForMonths(giftCardTransactionRows, 'RedemptionCount', channelCommonCurrent)
+    const priorVal = gcPriorOk ? sumForMonths(giftCardTransactionRows, 'RedemptionCount', channelCommonPrior) : null
+    const totalThisC = sumForMonths(channelTransactionsRows, 'Total', channelCommonCurrent)
+    const totalPriorC = priorWindowComplete ? sumForMonths(channelTransactionsRows, 'Total', channelCommonPrior) : null
+    const pvrinoxThis = sumForMonths(channelTransactionsRows, 'PVRINOX', channelCommonCurrent)
+    const pvrinoxPrior = priorWindowComplete ? sumForMonths(channelTransactionsRows, 'PVRINOX', channelCommonPrior) : null
     return {
-      contribTotalThis: pctOfTotal(thisVal, totalThis),
-      contribTotalPrior: pctOfTotal(priorVal, totalPrior),
+      contribTotalThis: pctOfTotal(thisVal, totalThisC),
+      contribTotalPrior: pctOfTotal(priorVal, totalPriorC),
       contribPvrinoxThis: pctOfTotal(thisVal, pvrinoxThis),
       contribPvrinoxPrior: pctOfTotal(priorVal, pvrinoxPrior)
     }
-  }, [giftCardTransactionRows, channelTransactionsRows, windowCurrentMonths, windowPriorMonths, totalThis, totalPrior, priorWindowComplete])
+  }, [giftCardTransactionRows, channelTransactionsRows, channelCommonCurrent, channelCommonPrior, priorWindowComplete, gcPriorOk])
 
   // "Gift Card Transactions" KPI — same windowCurrentMonths/windowPriorMonths
   // window as every other section on this page now (see the root-cause
@@ -465,14 +496,14 @@ export default function ChannelPerformance() {
   // value gated on `priorWindowComplete`, same as `giftCard` above.
   const giftCardTotal = useMemo(() => {
     const thisVal = sumForMonths(giftCardTransactionRows, 'RedemptionCount', windowCurrentMonths)
-    const priorVal = priorWindowComplete ? sumForMonths(giftCardTransactionRows, 'RedemptionCount', windowPriorMonths) : null
+    const priorVal = gcPriorOk ? sumForMonths(giftCardTransactionRows, 'RedemptionCount', windowPriorMonths) : null
     return {
       thisVal,
       priorVal,
       diff: thisVal != null && priorVal != null ? thisVal - priorVal : null,
       growthPct: pctChange(thisVal, priorVal)
     }
-  }, [giftCardTransactionRows, windowCurrentMonths, windowPriorMonths, priorWindowComplete])
+  }, [giftCardTransactionRows, windowCurrentMonths, windowPriorMonths, gcPriorOk])
 
   // 2026-08-26 correction — was Online/Box Office (Head-based, dropping
   // F&B entirely); now Online/Physical via `redemptionModeOf(RedemptionModeFinal)`
@@ -510,11 +541,11 @@ export default function ChannelPerformance() {
   const giftCardByMode = useMemo(() => {
     const build = (rows) => {
       const thisVal = sumForMonths(rows, 'RedemptionCount', windowCurrentMonths)
-      const priorVal = priorWindowComplete ? sumForMonths(rows, 'RedemptionCount', windowPriorMonths) : null
+      const priorVal = gcPriorOk ? sumForMonths(rows, 'RedemptionCount', windowPriorMonths) : null
       return { thisVal, priorVal, growthPct: pctChange(thisVal, priorVal) }
     }
     return { online: build(giftCardOnlineRows), offline: build(giftCardOfflineRows) }
-  }, [giftCardOnlineRows, giftCardOfflineRows, windowCurrentMonths, windowPriorMonths, priorWindowComplete])
+  }, [giftCardOnlineRows, giftCardOfflineRows, windowCurrentMonths, windowPriorMonths, gcPriorOk])
   // 2026-08-26: each row is now a % SHARE of the card's own main GC total
   // (giftCardTotal.thisVal — the same total every one of the 3 cards below
   // already displays or is directly derived from), not a raw count — a
@@ -568,7 +599,7 @@ export default function ChannelPerformance() {
   // all built the same always-full-history way).
   const monthlyTrend = useMemo(
     () =>
-      [...channelTransactionsRows]
+      [...chartRows]
         .sort((a, b) => (a.YearMonth > b.YearMonth ? 1 : -1))
         .map((r) => ({
           label: monthLabel(r.YearMonth),
@@ -577,7 +608,7 @@ export default function ChannelPerformance() {
           PaytmDistrict: r.PaytmDistrict,
           BoxOffice: r.BoxOffice
         })),
-    [channelTransactionsRows]
+    [chartRows]
   )
 
   // Per-month % contribution to that month's own Total, 4 real channels
@@ -591,7 +622,7 @@ export default function ChannelPerformance() {
   // overlap-with-Total story now lives entirely in Section 2 below.
   const contributionMix = useMemo(
     () =>
-      [...channelTransactionsRows]
+      [...chartRows]
         .sort((a, b) => (a.YearMonth > b.YearMonth ? 1 : -1))
         .map((r) => ({
           label: monthLabel(r.YearMonth),
@@ -600,7 +631,7 @@ export default function ChannelPerformance() {
           PaytmDistrict: pctOfTotal(r.PaytmDistrict, r.Total),
           BoxOffice: pctOfTotal(r.BoxOffice, r.Total)
         })),
-    [channelTransactionsRows]
+    [chartRows]
   )
 
   // Shared GC-by-month lookup — was independently rebuilt inside each of
@@ -622,18 +653,18 @@ export default function ChannelPerformance() {
   // that already justifies keeping this pair on 2 charts instead of 1.
   const gcPenetrationVsTotal = useMemo(
     () =>
-      [...channelTransactionsRows]
+      [...chartRows]
         .sort((a, b) => (a.YearMonth > b.YearMonth ? 1 : -1))
         .map((r) => ({ label: monthLabel(r.YearMonth), 'vs. Total': pctOfTotal(gcByMonthMap.get(r.YearMonth) || 0, r.Total) })),
-    [channelTransactionsRows, gcByMonthMap]
+    [chartRows, gcByMonthMap]
   )
 
   const gcPenetrationVsPvrinox = useMemo(
     () =>
-      [...channelTransactionsRows]
+      [...chartRows]
         .sort((a, b) => (a.YearMonth > b.YearMonth ? 1 : -1))
         .map((r) => ({ label: monthLabel(r.YearMonth), 'vs. PVR INOX': pctOfTotal(gcByMonthMap.get(r.YearMonth) || 0, r.PVRINOX) })),
-    [channelTransactionsRows, gcByMonthMap]
+    [chartRows, gcByMonthMap]
   )
 
   // NEW (2026-08-25) — "Gift Card vs. PVR INOX Channel — Raw Trend": both
@@ -644,10 +675,10 @@ export default function ChannelPerformance() {
   // selection).
   const gcVsPvrinoxRaw = useMemo(
     () =>
-      [...channelTransactionsRows]
+      [...chartRows]
         .sort((a, b) => (a.YearMonth > b.YearMonth ? 1 : -1))
         .map((r) => ({ label: monthLabel(r.YearMonth), 'Gift Card': gcByMonthMap.get(r.YearMonth) || 0, 'PVR INOX': r.PVRINOX })),
-    [channelTransactionsRows, gcByMonthMap]
+    [chartRows, gcByMonthMap]
   )
 
 
@@ -673,10 +704,10 @@ export default function ChannelPerformance() {
   // "unrestricted looks like every option ticked" convention already
   // does elsewhere — every real FY present in the data, not zero tables.
   const selectedFYs = useMemo(() => {
-    const allFYs = [...new Set(channelTransactionsRows.map((r) => fyOf(r.YearMonth)))].sort()
+    const allFYs = [...new Set(chartRows.map((r) => fyOf(r.YearMonth)))].sort()
     if (filters.fy.length === 1 && filters.fy[0] === NONE_SELECTED) return []
     return filters.fy.length === 0 ? allFYs : allFYs.filter((fy) => filters.fy.includes(fy))
-  }, [channelTransactionsRows, filters.fy])
+  }, [chartRows, filters.fy])
 
   // fyOf() always formats as `FY${startYear}-${(startYear+1)%100}` (see
   // lib/constants.js) — parsing the 4-digit start year back out of that
@@ -850,6 +881,17 @@ export default function ChannelPerformance() {
               </button>
             </div>
           </div>
+
+          {/* 2026-12-16: the channel file can end before the gift-card cubes
+              do. Say so instead of letting those months read as zero —
+              market figures and every gift-card ratio against them cover
+              only the months that have channel data. */}
+          {channelMissingMonths.length > 0 && (
+            <p className="text-xs rounded-md border border-gold bg-gold-light/60 px-3 py-2 text-navy -mb-2">
+              Booking-channel data is not available for {periodLabel(channelMissingMonths)}. Market channel figures and gift card
+              contribution ratios below cover {channelCommonCurrent.length > 0 ? periodLabel(channelCommonCurrent) : 'no months'} only.
+            </p>
+          )}
 
           {/* 2026-08-26: Market Channels now renders first, Gift Card
               Performance below it — reverses the "Gift Card first" order

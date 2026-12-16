@@ -124,8 +124,21 @@ function filterRedemption(cube, filters, opts) {
 // Matched structurally instead — "not a real YYYY-MM string" — so a future
 // refresh that rewords the sentinel again can't silently break this a
 // second time.
-function isPreExistingActivationYearMonth(value) {
-  return typeof value !== 'string' || !/^\d{4}-\d{2}$/.test(value)
+//
+// 2026-12-16: also excludes real months EARLIER than the activation cube's
+// own first month (`minActivationYM`, derived from activationCube.json at
+// load time — never hardcoded). After the data window was cut to start at
+// Apr 2025, cohortCube.json / redemption_rowlevel.parquet still carry
+// ActivationYearMonth values back to 2022-05 (cards classified from full
+// history). Those cards have no matching row in the activation cube, so
+// counting their redemptions in a same-period numerator with no matching
+// denominator would inflate every Card Journey rate — exactly the problem
+// the "Pre-existing" sentinel exclusion already solves for cards activated
+// before the dataset began. The rows stay in the loaded files untouched;
+// they are only kept out of the same-period / activation-fixed pools.
+function isPreExistingActivationYearMonth(value, minActivationYM = null) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}$/.test(value)) return true
+  return minActivationYM != null && value < minActivationYM
 }
 
 // Last calendar day of a 'YYYY-MM' month, as 'YYYY-MM-DD' (day 0 of the
@@ -193,8 +206,8 @@ function monthEndDate(yearMonth) {
 // real field name. The same rename is why the Pre-existing exclusion above
 // was *also* silently inert (it compared against `ActivationModeFinal`
 // too) — both are fixed together here.
-function passesCohortCommon(row, filters) {
-  if (isPreExistingActivationYearMonth(row.ActivationYearMonth)) return false
+function passesCohortCommon(row, filters, minActivationYM) {
+  if (isPreExistingActivationYearMonth(row.ActivationYearMonth, minActivationYM)) return false
   if (!matches(filters.region, row.Region_Clean)) return false
   if (!matches(filters.redemptionSource, redemptionModeOf(row.RedemptionModeFinal))) return false
   if (!matches(filters.ticketFnb, ticketFnbBucket(row.Head))) return false
@@ -220,13 +233,13 @@ function passesCohortCommon(row, filters) {
 // requirement). A row activated inside the period but redeemed outside it
 // (before or after) is excluded here — that's the entire point of this
 // cube existing, versus the simpler "to-date" version this replaced.
-function filterCohort(cube, filters, { skipMonth = false, skipFY = false } = {}) {
+function filterCohort(cube, filters, minActivationYM, { skipMonth = false, skipFY = false } = {}) {
   return cube.filter((row) => {
     if (!skipFY && !matches(filters.fy, fyOf(row.ActivationYearMonth))) return false
     if (!skipMonth && !matches(filters.month, row.ActivationYearMonth)) return false
     if (!skipFY && !matches(filters.fy, fyOf(row.RedemptionYearMonth))) return false
     if (!skipMonth && !matches(filters.month, row.RedemptionYearMonth)) return false
-    return passesCohortCommon(row, filters)
+    return passesCohortCommon(row, filters, minActivationYM)
   })
 }
 
@@ -240,11 +253,11 @@ function filterCohort(cube, filters, { skipMonth = false, skipFY = false } = {})
 // schema's `filterCohort` computed before RedemptionYearMonth existed to
 // narrow against — kept here under its own name since both questions are
 // now simultaneously answerable from the one cube.
-function filterCohortByActivation(cube, filters) {
+function filterCohortByActivation(cube, filters, minActivationYM) {
   return cube.filter((row) => {
     if (!matches(filters.fy, fyOf(row.ActivationYearMonth))) return false
     if (!matches(filters.month, row.ActivationYearMonth)) return false
-    return passesCohortCommon(row, filters)
+    return passesCohortCommon(row, filters, minActivationYM)
   })
 }
 
@@ -318,9 +331,9 @@ function passesRedemptionRowLevelCommon(row, filters) {
   if (!matches(filters.weekday, row.Weekday)) return false
   return true
 }
-function filterRedemptionRowLevelCohort(rows, filters, { skipMonth = false, skipFY = false } = {}) {
+function filterRedemptionRowLevelCohort(rows, filters, minActivationYM, { skipMonth = false, skipFY = false } = {}) {
   return rows.filter((row) => {
-    if (isPreExistingActivationYearMonth(row.ActivationYearMonth)) return false
+    if (isPreExistingActivationYearMonth(row.ActivationYearMonth, minActivationYM)) return false
     if (!skipFY && !matches(filters.fy, fyOf(row.ActivationYearMonth))) return false
     if (!skipMonth && !matches(filters.month, row.ActivationYearMonth)) return false
     if (!skipFY && !matches(filters.fy, fyOf(row.YearMonth))) return false
@@ -332,9 +345,9 @@ function filterRedemptionRowLevelCohort(rows, filters, { skipMonth = false, skip
 // YearMonth left completely unrestricted — the exact-count counterpart to
 // `filterCohortByActivation()`, for the spillover chart's own per-bucket
 // counts.
-function filterRedemptionRowLevelByActivation(rows, filters) {
+function filterRedemptionRowLevelByActivation(rows, filters, minActivationYM) {
   return rows.filter((row) => {
-    if (isPreExistingActivationYearMonth(row.ActivationYearMonth)) return false
+    if (isPreExistingActivationYearMonth(row.ActivationYearMonth, minActivationYM)) return false
     if (!matches(filters.fy, fyOf(row.ActivationYearMonth))) return false
     if (!matches(filters.month, row.ActivationYearMonth)) return false
     return passesRedemptionRowLevelCommon(row, filters)
@@ -738,6 +751,15 @@ export function FilterProvider({ children }) {
   // pages/CancelRedeem/Summary's MetricComparisonCard) switched to these
   // instead; nothing else ever read those two pools for anything other
   // than a delta lookup, confirmed by grep before making this change.
+  // 2026-12-16: earliest month the activation cube actually has — the
+  // lower bound for "activated inside the dataset window" on the cohort
+  // pools (see isPreExistingActivationYearMonth()). Derived, never typed in.
+  const activationStartYM = useMemo(() => {
+    if (!data) return null
+    let min = null
+    for (const r of data.activationCube) if (min === null || r.YearMonth < min) min = r.YearMonth
+    return min
+  }, [data])
   const activationRowsForComparison = useMemo(
     () => (data ? filterActivation(data.activationCube, filters, { skipMonth: true, skipFY: true }) : []),
     [data, filters]
@@ -764,10 +786,10 @@ export function FilterProvider({ children }) {
   // been called (by CardJourney.jsx on mount) and resolved — both pools
   // are empty arrays until then, same "no data yet" shape every other pool
   // has before the main cubes load.
-  const cohortRows = useMemo(() => (cohortCube ? filterCohort(cohortCube, filters) : []), [cohortCube, filters])
+  const cohortRows = useMemo(() => (cohortCube ? filterCohort(cohortCube, filters, activationStartYM) : []), [cohortCube, filters, activationStartYM])
   // Cards activated in the current period, redeemed whenever (the
   // "spillover" pool) — see filterCohortByActivation()'s doc comment above.
-  const cohortRowsByActivation = useMemo(() => (cohortCube ? filterCohortByActivation(cohortCube, filters) : []), [cohortCube, filters])
+  const cohortRowsByActivation = useMemo(() => (cohortCube ? filterCohortByActivation(cohortCube, filters, activationStartYM) : []), [cohortCube, filters, activationStartYM])
   // 2026-08-25: Month AND FY both unrestricted (every other active filter —
   // Region, CardType, Activation/Redemption Source, Denomination, Week,
   // Weekday — still applies), for CardJourney.jsx's own MoM/QoQ/YoY
@@ -785,8 +807,8 @@ export function FilterProvider({ children }) {
   // AllMonths pools, not this one, since the anchor month is a
   // dashboard-wide concept, not cohort-specific.
   const cohortRowsForComparison = useMemo(
-    () => (cohortCube ? filterCohort(cohortCube, filters, { skipMonth: true, skipFY: true }) : []),
-    [cohortCube, filters]
+    () => (cohortCube ? filterCohort(cohortCube, filters, activationStartYM, { skipMonth: true, skipFY: true }) : []),
+    [cohortCube, filters, activationStartYM]
   )
   // 2026-08-25: FY restriction lifted on both date fields, Month
   // restriction (and every other filter) still applied — same shape as
@@ -794,7 +816,7 @@ export function FilterProvider({ children }) {
   // own "Year-on-Year: Activated vs. Redeemed" chart, which needs every FY
   // present under the rest of the active filters to show up as its own
   // bar-pair, not just whichever FY happens to be selected.
-  const cohortRowsAllFY = useMemo(() => (cohortCube ? filterCohort(cohortCube, filters, { skipFY: true }) : []), [cohortCube, filters])
+  const cohortRowsAllFY = useMemo(() => (cohortCube ? filterCohort(cohortCube, filters, activationStartYM, { skipFY: true }) : []), [cohortCube, filters, activationStartYM])
 
   // 2026-09-16 — see `redemption_rowlevel.parquet`'s own doc comment above
   // for what these pools are for. `redemptionRowLevelReady` no longer
@@ -816,20 +838,20 @@ export function FilterProvider({ children }) {
   const redemptionFilteredRouteActive = REDEMPTION_ROW_LEVEL_FILTERED_ROUTES.includes(pathname)
   const redemptionAllFYRouteActive = REDEMPTION_ROW_LEVEL_ALLFY_ROUTES.includes(pathname)
   const cohortRowLevelFiltered = useMemo(
-    () => (cohortRouteActive ? filterRedemptionRowLevelCohort(redemptionRowLevelRows, filters) : []),
-    [redemptionRowLevelRows, filters, cohortRouteActive]
+    () => (cohortRouteActive ? filterRedemptionRowLevelCohort(redemptionRowLevelRows, filters, activationStartYM) : []),
+    [redemptionRowLevelRows, filters, cohortRouteActive, activationStartYM]
   )
   const cohortRowLevelByActivation = useMemo(
-    () => (cohortRouteActive ? filterRedemptionRowLevelByActivation(redemptionRowLevelRows, filters) : []),
-    [redemptionRowLevelRows, filters, cohortRouteActive]
+    () => (cohortRouteActive ? filterRedemptionRowLevelByActivation(redemptionRowLevelRows, filters, activationStartYM) : []),
+    [redemptionRowLevelRows, filters, cohortRouteActive, activationStartYM]
   )
   // FY restriction lifted on both date fields (Month and every other
   // filter still applied) — the exact-count counterpart to
   // `cohortRowsAllFY`, for Card Journey's "Year-on-Year" chart's own
   // per-FY card counts.
   const cohortRowLevelAllFY = useMemo(
-    () => (cohortRouteActive ? filterRedemptionRowLevelCohort(redemptionRowLevelRows, filters, { skipFY: true }) : []),
-    [redemptionRowLevelRows, filters, cohortRouteActive]
+    () => (cohortRouteActive ? filterRedemptionRowLevelCohort(redemptionRowLevelRows, filters, activationStartYM, { skipFY: true }) : []),
+    [redemptionRowLevelRows, filters, cohortRouteActive, activationStartYM]
   )
   // Plain (non-cohort) redemption-side pool — the exact-count counterpart
   // to `redemptionRows`, for Overview/both dedicated Redemption pages/
@@ -908,7 +930,7 @@ export function FilterProvider({ children }) {
   // (see below), since "which months exist" genuinely depends on "which
   // fiscal year" once there's more than one FY in the data.
   const options = useMemo(() => {
-    if (!data) return { regions: [], activationSources: [], redemptionSources: [], cardTypes: [], months: [], fys: [], denominations: [], weekdays: [], dateBounds: { min: undefined, max: undefined } }
+    if (!data) return { regions: [], activationSources: [], redemptionSources: [], cardTypes: [], months: [], fys: [], denominations: [], weekdays: [], dateBounds: { min: undefined, max: undefined }, allMonths: [] }
     const { activationCube, redemptionCube } = data
     // 2026-08-25: NO_SITE and "Director's Cut" are both real Region_Clean
     // values (confirmed directly against activationCube.json/
@@ -994,7 +1016,10 @@ export function FilterProvider({ children }) {
       allMonths.length > 0
         ? { min: `${allMonths[0]}-01`, max: monthEndDate(allMonths[allMonths.length - 1]) }
         : { min: undefined, max: undefined }
-    return { regions, activationSources, redemptionSources, cardTypes, months, fys, denominations, weekdays, dateBounds }
+    // `allMonths` (2026-12-16): every month the activation/redemption cubes
+    // cover, NOT narrowed by the FY filter — Channel Performance uses it to
+    // keep its market-channel history inside the dashboard's own data window.
+    return { regions, activationSources, redemptionSources, cardTypes, months, fys, denominations, weekdays, dateBounds, allMonths }
   }, [data, filters.fy])
 
   // The month(s) comparisons treat as "current". Explicit Month selection

@@ -9808,6 +9808,70 @@ FY2021-22 redemption 11/12) and those get a "vs LY (same months)" delta; a
 gap is not a YTD, so the wording is misleading for them. `monthLabel()` uses
 `en-IN`, which abbreviates September as "Sept" everywhere.
 
+## 2026-12-16 — Data window cut to Apr 2025 – Nov 2026 (FY2025-26 + FY2026-27)
+
+All data files were replaced by hand; no data file was touched by me. Same
+names and schemas. Verified from the files first, then live in the app:
+net activation ₹9,048.36L (Nov 2026 ₹955.32L), net redemption ₹7,693.96L
+(Nov 2026 ₹914.67L), hero `ItemBillValue` ₹4,744.03L. Activation,
+dailyActivation and activation_rowlevel agree; redemption, cohort,
+dailyRedemption and redemption_rowlevel agree. Live Overview and Summary
+show ₹9,048 L / ₹7,694 L. Hero total is a file figure only; the app lists
+the top 15 items and never shows the total.
+
+**Already data-derived, no change needed**: FY list (FY2025-26, FY2026-27),
+20 month options, default period Apr 26 – Nov 26, Date Range bounds
+2025-04-01..2026-11-30, quarter blocks, "Partial — 8/12 months (YTD)". A grep
+of `src/` found no live hardcoded year or month; every hit was a comment.
+`heroProducts.json` is not in `public/data/` and nothing reads it.
+
+**Missing prior-year base**: the comparison engine already returns null when
+the prior window has no rows, so FY2025-26 shows no MoM/QoQ/YoY badge at all
+(checked on Overview, Card Journey, Activation and Summary: no 0%, Infinity
+or NaN anywhere). YoY works from Apr 2026. Windows cannot straddle Apr 2025
+(they start at the anchor FY's April), so no partial prior sum is possible
+through that path.
+
+**Fixes made**
+- Cohort pools (`FilterContext.jsx`): `cohortCube.json` and
+  `redemption_rowlevel.parquet` still carry `ActivationYearMonth` back to
+  2022-05 (₹225.93L of redemption, 12,376 cohort rows). Those cards have no
+  activation row, so they inflated Card Journey's numerator when FY/Month
+  were unrestricted. `isPreExistingActivationYearMonth()` now also excludes
+  months earlier than the activation cube's first month
+  (`activationStartYM`, derived at load). Files and the "Pre-existing" /
+  "Unknown (pre-existing)" labels are untouched. "Of Those, Redeemed" is now
+  ₹7,468L (= 7,693.96 − 225.93 − 0.03). Revert by dropping the
+  `minActivationYM` check if you want those rows counted.
+- Breakage: when expiring cohorts predate the data (e.g. FY2025-26) the KPI
+  now shows **N/A** with an explanatory line, not ₹0. When the window is only
+  partly covered (default view) the sub-line says "(earlier cohorts not in
+  data)". The amount is still understated there; it is a data limit.
+  Breakage YoY is always hidden with this window.
+- Channel Performance: `channelTransactions.json` is not Apr 2025 – Aug 2026
+  as briefed; it holds 74 rows, 2020-10 to 2026-11. The page was summing and
+  plotting the whole file against gift-card data that starts Apr 2025
+  (zero-GC months 2020-2025 in the penetration charts, a default window
+  starting Oct 2020). It now keeps selections, charts and Full-Year tables
+  inside the dashboard window (`options.allMonths`, new), still reads earlier
+  channel months for prior-year comparisons, hides gift-card growth unless the
+  whole prior window has gift-card data (`gcPriorOk`), and when the channel
+  file ends before the cubes it shows a notice and computes GC ratios on the
+  months that have channel data. Tested by intercepting the file at Aug 2026
+  in the browser (no file change): no errors, no zeros, charts stop at Aug 26.
+- Removed the unused `totalThis`/`totalPrior` memo; README fiscal-year note
+  and `master`→`main` corrected.
+
+**Load/bundle**: `public/data` 128 MB (was ~270 MB; redemptionCube.json
+59.4 MB), JS 1,009.95 kB (322.57 kB gzipped), unchanged. Zero console errors
+on all 9 pages, clean build.
+
+**Not resolved**: (1) whether Region/Redemption Source should narrow
+Breakage's cohort side (unchanged from 2026-10-02); (2) "Partial — N/12
+months" wording and en-IN "Sept" (unchanged, noted 2026-11-18);
+(3) the brief's channel date range does not match the file, so confirm which
+is intended; (4) `src/data/` is an empty directory.
+
 ## Deployment
 
 GitHub → Vercel, auto-deploy on push to `main`. `vercel.json` has the SPA

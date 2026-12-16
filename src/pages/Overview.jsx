@@ -442,13 +442,15 @@ export default function Overview() {
   // ticked) reads "in {month}" rather than the grammatically odd
   // "between X and X".
   const breakageSub =
-    breakage.windowStart == null
+    (breakage.windowStart == null
       ? ''
       : !breakage.hasCohorts
-        ? 'No cohorts have reached 13 months yet'
+        ? breakage.beforeData
+          ? `Expiring cohorts were activated before ${monthLabel(breakage.datasetStart)}, which the data does not cover`
+          : 'No cohorts have reached 13 months yet'
         : breakage.windowStart === breakage.windowEnd
           ? `Cards activated in ${monthLabel(breakage.windowStart)}`
-          : `Cards activated between ${monthLabel(breakage.windowStart)} and ${monthLabel(breakage.windowEnd)}`
+          : `Cards activated between ${monthLabel(breakage.windowStart)} and ${monthLabel(breakage.windowEnd)}`) + (breakage.truncated ? ' (earlier cohorts not in data)' : '')
   // Breakage's own delta — see computeBreakageYoyPct()'s own doc comment
   // for why this is a single fixed "YoY" badge (the same selected period,
   // shifted back 12 months, re-deriving its own expiry window the normal
@@ -974,7 +976,7 @@ export default function Overview() {
         />
         <Kpi
           label="Breakage"
-          value={cohortLoading ? '—' : fmtLacsWithPct(breakage.amount, totalActivation)}
+          value={cohortLoading ? '—' : breakage.beforeData ? 'N/A' : fmtLacsWithPct(breakage.amount, totalActivation)}
           sub={breakageSub}
           accent="navy"
           deltas={[{ label: 'YoY', pct: breakageYoyPct }]}

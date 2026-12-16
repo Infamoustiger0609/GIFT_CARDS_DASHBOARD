@@ -49,7 +49,7 @@ src/
   lib/
     FilterContext.jsx     fetches the cubes on mount + global filter state / selectors
     aggregate.js           groupSum / pivot / topNWithOther helpers
-    constants.js            region/mode/weekday/denom orders, FY split logic
+    constants.js            region/mode/weekday/denom orders, data-derived FY logic (`fyOf`)
     format.js                 ₹ Lacs / % / number formatters
     theme.js                    validated color roles (see below)
   components/            Layout, FilterBar, Card, Kpi, FlowBox, ChartTooltip, Select
@@ -81,7 +81,7 @@ rollups) rather than shipping raw rows to the browser at all.
 
 ## Data assumptions (see CLAUDE.md for the full log)
 
-- **FY split**: `YearMonth >= '2025-04'` → FY2025-26, else FY2024-25.
+- **Fiscal years**: derived from each row's `YearMonth` by Apr–Mar arithmetic (`fyOf`); the FY and Month options, default period and Date Range bounds all come from the data, so a refresh with a different date window needs no code change. The current data window is Apr 2025 – Nov 2026 (FY2025-26 and FY2026-27); comparisons with no prior-year base are hidden rather than shown as 0%.
 - **Redemption %** = Redemption Amount ÷ Activation Amount, computed overall
   and per-mode by joining `ActivationModeFinal` (activation cube) against
   `ActivationMode` (redemption cube).
@@ -112,5 +112,5 @@ rollups) rather than shipping raw rows to the browser at all.
 
 ```bash
 git remote add origin <your-github-repo-url>
-git push -u origin master
+git push -u origin main
 ```
