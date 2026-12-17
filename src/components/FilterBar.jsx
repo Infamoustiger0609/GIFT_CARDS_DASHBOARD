@@ -2,7 +2,7 @@ import React from 'react'
 import { useLocation } from 'react-router-dom'
 import Select from './Select'
 import DateRangeFilter from './DateRangeFilter'
-import { useFilters } from '../lib/FilterContext'
+import { useFilters, useFilterControls } from '../lib/FilterContext'
 import { monthLabel } from '../lib/format'
 import { regionLabel } from '../lib/constants'
 
@@ -47,7 +47,8 @@ const CHANNEL_PAGE_DISABLED_REASON =
 export default function FilterBar() {
   // resetFilters is still provided by FilterContext (functionality intact) —
   // just not wired to a visible control right now, per request.
-  const { filters, setFilter, setDateRange, dateRangeAvailable, loadDailyCubes, options } = useFilters()
+  const { dateRangeAvailable, loadDailyCubes, options } = useFilters()
+  const { filters, setFilter, setDateRange } = useFilterControls()
   const onChannelPage = useLocation().pathname === CHANNEL_PAGE_PATH
 
   return (

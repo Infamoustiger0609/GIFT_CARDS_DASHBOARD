@@ -9922,6 +9922,64 @@ Summary. Remaining: per-click `.filter()` copies of 2.2M rows (GC ~1.6s),
 (`Overview.jsx` ~590). A real fix is pre-aggregated count cubes or moving
 filtering to a worker. Left for your decision.
 
+## 2026-12-17 — Filter-click lag, part 2: columnar row-level store (Stage 1)
+and deferred filter state (Stage 2)
+
+Follow-up to the entry above (distinct counting was ~25% cheaper but clicks were
+still 4-8s). Production build, headless Edge, 3 clicks per step, medians (ms,
+click -> next paint for "before"/Stage 1; the machine was under other load, so
+compare only within this table):
+
+| Step | Before | Stage 1 | Stage 2: control updates | Stage 2: all numbers final |
+|---|---|---|---|---|
+| Overview FY click | 3817 | 1059 | 10 | 1234 |
+| Overview Month click | 5242 | 1130 | 11 | 1089 |
+| Summary FY click | 8570 | 2831 | 8 | 1390 |
+| Box Office FY click | 1207 | 622 | 7 | 343 |
+
+**Stage 1 — `lib/rowStore.js` (new).** `redemption_rowlevel.parquet` is read with
+only the columns the app uses (`ROW_COLUMNS`; ApprovalCode/TransactionDate/
+amounts dropped) and turned into a columnar store at load: per row a signature
+id (distinct tuple of 13 dimension fields — ~206K signatures for 2.19M rows)
+and a dense card id; the 2.2M row objects are then garbage. A filter or bucket
+predicate is evaluated once per SIGNATURE, not per row, so a pool is just a 0/1
+table (`RowPool`, same `.filter()` name, plus `.values(field)`) — no row copies.
+Exact `COUNT(DISTINCT CardNumber)` is one typed-array pass with a bitset per
+counter (`countWith`). `aggregate.js`'s `exactCardCount*` now take pools (the
+`DistinctCards`/`setCardIdSpace` code from the entry above is gone).
+`FilterContext.jsx` filter functions became predicates (`passesRowLevel*`) with
+the same conditions; route gating is unchanged (pools are `null` off-route).
+`MetricComparisonCard` resolves all its exact counts in one pass per pool
+instead of one pass per bucket per FY. Verified: every card count on Overview,
+Summary, Box Office, F&B, Trends and Card Journey is identical to the previous
+build for unfiltered, FY2026-27 only, and Activation Source minus Aggregators
+(18 cases, 0 differences). Predicates must only read the 13 `ROW_DIMS` fields —
+add a field there if a new bucket needs another one. Hero loader must NOT pass
+`columns` (it has no CardNumber).
+
+**Stage 2 — deferred filter state.** `FilterProvider` keeps the live `filters`
+(read only by the controls via `useFilterControls()`) and derives
+`dFilters = useDeferredValue(filters)` for cube-based numbers and
+`rFilters = useDeferredValue(dFilters)` for row-level pools, so amounts update
+first and distinct-card counts follow. `useFilters().filters` is now the
+deferred value (data-consistent). The data context `value` is memoised and no
+longer carries pending flags (putting them there made Summary re-render at
+urgent priority: ~1.8s before the dropdown reacted). While counts are behind,
+`countsPending` (controls context) sets `data-counts-pending` on the Layout root:
+`.count-ghost` captions and tooltip count lines (`.card-count`) are hidden, and
+an "Updating card counts…" badge shows bottom-right. Dropdown open/close/hover:
+no long task while idle on Overview or Summary; control updates in <=11ms.
+
+**Still over ~1s**: Overview ~1.1-1.2s and Summary ~1.4s to final numbers; the
+largest single task is ~0.9s on Overview (the page body's memos and charts are
+one fiber, so a hover during it waits), ~0.3s on Summary. Remaining cost is
+cube-side (`comparisons.js` window sums, `groupSum`s, Recharts re-render).
+Suspected, not changed: `MetricComparisonCard` recomputes everything in render
+(not memoised); `computeComparisons` re-sums the same pools per KPI; Overview's
+body should be split into memoised sections. Next step if more is needed: move
+cube filtering and the comparison math into a Web Worker (not started). Store
+build adds one-off time at parquet load; not measured separately.
+
 ## Deployment
 
 GitHub → Vercel, auto-deploy on push to `main`. `vercel.json` has the SPA

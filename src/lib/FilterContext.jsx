@@ -1,13 +1,15 @@
-import React, { createContext, useContext, useMemo, useState, useCallback, useEffect, useRef } from 'react'
+import React, { createContext, useContext, useMemo, useState, useCallback, useEffect, useRef, useDeferredValue } from 'react'
 import { useLocation } from 'react-router-dom'
 import { asyncBufferFromUrl, parquetReadObjects } from 'hyparquet'
 import { compressors } from 'hyparquet-compressors'
 import { fyOf, WEEKEND_DAYS, WEEKDAY_ORDER, NONE_SELECTED, DENOM_ORDER } from './constants'
 import { REDEMPTION_MODES, redemptionModeOf } from './redemptionMode'
 import { ACTIVATION_SOURCES, sourceOf } from './activationSource'
-import { setCardIdSpace } from './aggregate'
+import { buildRowStore, makePool, ROW_COLUMNS } from './rowStore'
 
 const FilterContext = createContext(null)
+// Urgent (undeferred) filter state + setters — read only by the filter controls.
+const FilterControlsContext = createContext(null)
 
 // Every filter is now a multi-select: an array of allowed values. An empty
 // array means "no restriction on this dimension" (the old 'All'). Within one
@@ -332,34 +334,33 @@ function passesRedemptionRowLevelCommon(row, filters) {
   if (!matches(filters.weekday, row.Weekday)) return false
   return true
 }
-function filterRedemptionRowLevelCohort(rows, filters, minActivationYM, { skipMonth = false, skipFY = false } = {}) {
-  return rows.filter((row) => {
-    if (isPreExistingActivationYearMonth(row.ActivationYearMonth, minActivationYM)) return false
-    if (!skipFY && !matches(filters.fy, fyOf(row.ActivationYearMonth))) return false
-    if (!skipMonth && !matches(filters.month, row.ActivationYearMonth)) return false
-    if (!skipFY && !matches(filters.fy, fyOf(row.YearMonth))) return false
-    if (!skipMonth && !matches(filters.month, row.YearMonth)) return false
-    return passesRedemptionRowLevelCommon(row, filters)
-  })
+// 2026-12-17: these four are now PREDICATES over a row-level signature's
+// representative object (see lib/rowStore.js), evaluated once per distinct
+// dimension tuple (~200K) by makePool() instead of `.filter()`-ing 2.2M row
+// objects per click. Same conditions, same helper functions, same field
+// names as before — only the iteration moved.
+function passesRowLevelCohort(row, filters, minActivationYM, { skipMonth = false, skipFY = false } = {}) {
+  if (isPreExistingActivationYearMonth(row.ActivationYearMonth, minActivationYM)) return false
+  if (!skipFY && !matches(filters.fy, fyOf(row.ActivationYearMonth))) return false
+  if (!skipMonth && !matches(filters.month, row.ActivationYearMonth)) return false
+  if (!skipFY && !matches(filters.fy, fyOf(row.YearMonth))) return false
+  if (!skipMonth && !matches(filters.month, row.YearMonth)) return false
+  return passesRedemptionRowLevelCommon(row, filters)
 }
 // Activation period fixed to the selection, the row's own redemption
 // YearMonth left completely unrestricted — the exact-count counterpart to
 // `filterCohortByActivation()`, for the spillover chart's own per-bucket
 // counts.
-function filterRedemptionRowLevelByActivation(rows, filters, minActivationYM) {
-  return rows.filter((row) => {
-    if (isPreExistingActivationYearMonth(row.ActivationYearMonth, minActivationYM)) return false
-    if (!matches(filters.fy, fyOf(row.ActivationYearMonth))) return false
-    if (!matches(filters.month, row.ActivationYearMonth)) return false
-    return passesRedemptionRowLevelCommon(row, filters)
-  })
+function passesRowLevelByActivation(row, filters, minActivationYM) {
+  if (isPreExistingActivationYearMonth(row.ActivationYearMonth, minActivationYM)) return false
+  if (!matches(filters.fy, fyOf(row.ActivationYearMonth))) return false
+  if (!matches(filters.month, row.ActivationYearMonth)) return false
+  return passesRedemptionRowLevelCommon(row, filters)
 }
-function filterRedemptionRowLevel(rows, filters, { skipMonth = false, skipFY = false } = {}) {
-  return rows.filter((row) => {
-    if (!skipFY && !matches(filters.fy, fyOf(row.YearMonth))) return false
-    if (!skipMonth && !matches(filters.month, row.YearMonth)) return false
-    return passesRedemptionRowLevelCommon(row, filters)
-  })
+function passesRowLevel(row, filters, { skipMonth = false, skipFY = false } = {}) {
+  if (!skipFY && !matches(filters.fy, fyOf(row.YearMonth))) return false
+  if (!skipMonth && !matches(filters.month, row.YearMonth)) return false
+  return passesRedemptionRowLevelCommon(row, filters)
 }
 
 // ---- Hero Products row-level cube (2026-09-17) ----
@@ -460,6 +461,18 @@ const HERO_PRODUCTS_ROW_LEVEL_ROUTES = ['/redemption/fnb']
 export function FilterProvider({ children }) {
   const { pathname } = useLocation()
   const [filters, setFilters] = useState(DEFAULT_FILTERS)
+  // 2026-12-17 (Stage 2): `filters` is the URGENT value — only the filter
+  // controls read it, so a click closes/ticks the dropdown immediately. All
+  // data derived from it lags in two low-priority steps: `dFilters` drives
+  // the cube-based numbers (amounts, transactions), `rFilters` (one more
+  // deferral behind) drives the row-level distinct-card counts, which are the
+  // slowest. `countsPending` lets the UI mark counts as updating instead of
+  // showing a number that belongs to the previous filter.
+  const dFilters = useDeferredValue(filters)
+  const rFilters = useDeferredValue(dFilters)
+  const dataPending = dFilters !== filters
+  const countsPending =
+    rFilters !== filters && (COHORT_ROW_LEVEL_ROUTES.includes(pathname) || REDEMPTION_ROW_LEVEL_FILTERED_ROUTES.includes(pathname))
   const [data, setData] = useState(null)
   const [error, setError] = useState(null)
 
@@ -553,7 +566,7 @@ export function FilterProvider({ children }) {
   // can't give an EXACT distinct count under an arbitrary multi-select
   // filter combination without also storing per-cell card-ID sets — which
   // is essentially the row-level data again, just reshaped.
-  const [redemptionRowLevelRows, setRedemptionRowLevelRows] = useState([])
+  const [redemptionRowLevelStore, setRedemptionRowLevelStore] = useState(null)
   const [redemptionRowLevelLoading, setRedemptionRowLevelLoading] = useState(false)
   const [redemptionRowLevelError, setRedemptionRowLevelError] = useState(null)
   const redemptionRowLevelFetchStarted = useRef(false)
@@ -562,27 +575,15 @@ export function FilterProvider({ children }) {
     redemptionRowLevelFetchStarted.current = true
     setRedemptionRowLevelLoading(true)
     asyncBufferFromUrl({ url: '/data/redemption_rowlevel.parquet' })
-      .then((file) => parquetReadObjects({ file, compressors }))
+      .then((file) => parquetReadObjects({ file, compressors, columns: ROW_COLUMNS }))
       // hyparquet's base build only decodes Uncompressed/Snappy pages —
       // this file's own row groups use ZSTD (confirmed directly, same as
       // its predecessor), so the `hyparquet-compressors` companion
       // package's decoders are required, not optional, for this file.
       .then((rows) => {
-        // Intern BigInt CardNumbers to dense ints once, so every exact
-        // distinct-count pass (see DistinctCards in lib/aggregate.js) is an
-        // array lookup instead of a BigInt hash insert.
-        const ids = new Map()
-        for (let i = 0; i < rows.length; i++) {
-          const r = rows[i]
-          let id = ids.get(r.CardNumber)
-          if (id === undefined) {
-            id = ids.size
-            ids.set(r.CardNumber, id)
-          }
-          r.CardNumber = id
-        }
-        setCardIdSpace(ids.size)
-        setRedemptionRowLevelRows(rows)
+        // Columnar store (lib/rowStore.js): per-row signature id + dense
+        // card id. The 2.2M row objects are dropped once this returns.
+        setRedemptionRowLevelStore(buildRowStore(rows))
       })
       .catch((err) => {
         console.error('loadRedemptionRowLevel failed:', err)
@@ -689,8 +690,8 @@ export function FilterProvider({ children }) {
 
   const resetFilters = useCallback(() => setFilters(DEFAULT_FILTERS), [])
 
-  const filteredActivation = useMemo(() => (data ? filterActivation(data.activationCube, filters) : []), [data, filters])
-  const filteredRedemption = useMemo(() => (data ? filterRedemption(data.redemptionCube, filters) : []), [data, filters])
+  const filteredActivation = useMemo(() => (data ? filterActivation(data.activationCube, dFilters) : []), [data, dFilters])
+  const filteredRedemption = useMemo(() => (data ? filterRedemption(data.redemptionCube, dFilters) : []), [data, dFilters])
 
   // ---- Channel Transactions cube (ChannelPerformance.jsx, 2026-08-21) ----
   // channelTransactions.json — 28 monthly rows (YearMonth/BMS/PVRINOX/
@@ -738,12 +739,12 @@ export function FilterProvider({ children }) {
   // see activationRowsForComparison/redemptionRowsForComparison below for
   // why, and the 2026-08-25 bug-fix entry in CLAUDE.md.
   const activationRowsAllMonths = useMemo(
-    () => (data ? filterActivation(data.activationCube, filters, { skipMonth: true }) : []),
-    [data, filters]
+    () => (data ? filterActivation(data.activationCube, dFilters, { skipMonth: true }) : []),
+    [data, dFilters]
   )
   const redemptionRowsAllMonths = useMemo(
-    () => (data ? filterRedemption(data.redemptionCube, filters, { skipMonth: true }) : []),
-    [data, filters]
+    () => (data ? filterRedemption(data.redemptionCube, dFilters, { skipMonth: true }) : []),
+    [data, dFilters]
   )
 
   // 2026-08-25 bug fix: the MoM/QoQ/YoY comparison engine (lib/comparisons.js)
@@ -776,23 +777,23 @@ export function FilterProvider({ children }) {
     return min
   }, [data])
   const activationRowsForComparison = useMemo(
-    () => (data ? filterActivation(data.activationCube, filters, { skipMonth: true, skipFY: true }) : []),
-    [data, filters]
+    () => (data ? filterActivation(data.activationCube, dFilters, { skipMonth: true, skipFY: true }) : []),
+    [data, dFilters]
   )
   const redemptionRowsForComparison = useMemo(
-    () => (data ? filterRedemption(data.redemptionCube, filters, { skipMonth: true, skipFY: true }) : []),
-    [data, filters]
+    () => (data ? filterRedemption(data.redemptionCube, dFilters, { skipMonth: true, skipFY: true }) : []),
+    [data, dFilters]
   )
 
   // "All FY" pools for the Year-on-Year chart — same filters, FY restriction
   // lifted (see passesCommon's skipFY doc above).
   const activationRowsAllFY = useMemo(
-    () => (data ? filterActivation(data.activationCube, filters, { skipFY: true }) : []),
-    [data, filters]
+    () => (data ? filterActivation(data.activationCube, dFilters, { skipFY: true }) : []),
+    [data, dFilters]
   )
   const redemptionRowsAllFY = useMemo(
-    () => (data ? filterRedemption(data.redemptionCube, filters, { skipFY: true }) : []),
-    [data, filters]
+    () => (data ? filterRedemption(data.redemptionCube, dFilters, { skipFY: true }) : []),
+    [data, dFilters]
   )
 
   // Cards activated in the current period AND redeemed within that same
@@ -801,10 +802,10 @@ export function FilterProvider({ children }) {
   // been called (by CardJourney.jsx on mount) and resolved — both pools
   // are empty arrays until then, same "no data yet" shape every other pool
   // has before the main cubes load.
-  const cohortRows = useMemo(() => (cohortCube ? filterCohort(cohortCube, filters, activationStartYM) : []), [cohortCube, filters, activationStartYM])
+  const cohortRows = useMemo(() => (cohortCube ? filterCohort(cohortCube, dFilters, activationStartYM) : []), [cohortCube, dFilters, activationStartYM])
   // Cards activated in the current period, redeemed whenever (the
   // "spillover" pool) — see filterCohortByActivation()'s doc comment above.
-  const cohortRowsByActivation = useMemo(() => (cohortCube ? filterCohortByActivation(cohortCube, filters, activationStartYM) : []), [cohortCube, filters, activationStartYM])
+  const cohortRowsByActivation = useMemo(() => (cohortCube ? filterCohortByActivation(cohortCube, dFilters, activationStartYM) : []), [cohortCube, dFilters, activationStartYM])
   // 2026-08-25: Month AND FY both unrestricted (every other active filter —
   // Region, CardType, Activation/Redemption Source, Denomination, Week,
   // Weekday — still applies), for CardJourney.jsx's own MoM/QoQ/YoY
@@ -822,8 +823,8 @@ export function FilterProvider({ children }) {
   // AllMonths pools, not this one, since the anchor month is a
   // dashboard-wide concept, not cohort-specific.
   const cohortRowsForComparison = useMemo(
-    () => (cohortCube ? filterCohort(cohortCube, filters, activationStartYM, { skipMonth: true, skipFY: true }) : []),
-    [cohortCube, filters, activationStartYM]
+    () => (cohortCube ? filterCohort(cohortCube, dFilters, activationStartYM, { skipMonth: true, skipFY: true }) : []),
+    [cohortCube, dFilters, activationStartYM]
   )
   // 2026-08-25: FY restriction lifted on both date fields, Month
   // restriction (and every other filter) still applied — same shape as
@@ -831,7 +832,7 @@ export function FilterProvider({ children }) {
   // own "Year-on-Year: Activated vs. Redeemed" chart, which needs every FY
   // present under the rest of the active filters to show up as its own
   // bar-pair, not just whichever FY happens to be selected.
-  const cohortRowsAllFY = useMemo(() => (cohortCube ? filterCohort(cohortCube, filters, activationStartYM, { skipFY: true }) : []), [cohortCube, filters, activationStartYM])
+  const cohortRowsAllFY = useMemo(() => (cohortCube ? filterCohort(cohortCube, dFilters, activationStartYM, { skipFY: true }) : []), [cohortCube, dFilters, activationStartYM])
 
   // 2026-09-16 — see `redemption_rowlevel.parquet`'s own doc comment above
   // for what these pools are for. `redemptionRowLevelReady` no longer
@@ -853,37 +854,37 @@ export function FilterProvider({ children }) {
   const redemptionFilteredRouteActive = REDEMPTION_ROW_LEVEL_FILTERED_ROUTES.includes(pathname)
   const redemptionAllFYRouteActive = REDEMPTION_ROW_LEVEL_ALLFY_ROUTES.includes(pathname)
   const cohortRowLevelFiltered = useMemo(
-    () => (cohortRouteActive ? filterRedemptionRowLevelCohort(redemptionRowLevelRows, filters, activationStartYM) : []),
-    [redemptionRowLevelRows, filters, cohortRouteActive, activationStartYM]
+    () => (cohortRouteActive && redemptionRowLevelStore ? makePool(redemptionRowLevelStore, (r) => passesRowLevelCohort(r, rFilters, activationStartYM)) : null),
+    [redemptionRowLevelStore, rFilters, cohortRouteActive, activationStartYM]
   )
   const cohortRowLevelByActivation = useMemo(
-    () => (cohortRouteActive ? filterRedemptionRowLevelByActivation(redemptionRowLevelRows, filters, activationStartYM) : []),
-    [redemptionRowLevelRows, filters, cohortRouteActive, activationStartYM]
+    () => (cohortRouteActive && redemptionRowLevelStore ? makePool(redemptionRowLevelStore, (r) => passesRowLevelByActivation(r, rFilters, activationStartYM)) : null),
+    [redemptionRowLevelStore, rFilters, cohortRouteActive, activationStartYM]
   )
   // FY restriction lifted on both date fields (Month and every other
   // filter still applied) — the exact-count counterpart to
   // `cohortRowsAllFY`, for Card Journey's "Year-on-Year" chart's own
   // per-FY card counts.
   const cohortRowLevelAllFY = useMemo(
-    () => (cohortRouteActive ? filterRedemptionRowLevelCohort(redemptionRowLevelRows, filters, activationStartYM, { skipFY: true }) : []),
-    [redemptionRowLevelRows, filters, cohortRouteActive, activationStartYM]
+    () => (cohortRouteActive && redemptionRowLevelStore ? makePool(redemptionRowLevelStore, (r) => passesRowLevelCohort(r, rFilters, activationStartYM, { skipFY: true })) : null),
+    [redemptionRowLevelStore, rFilters, cohortRouteActive, activationStartYM]
   )
   // Plain (non-cohort) redemption-side pool — the exact-count counterpart
   // to `redemptionRows`, for Overview/both dedicated Redemption pages/
   // Summary, none of which ask Card Journey's "activated AND redeemed in
   // this same period" question.
   const redemptionRowLevelFiltered = useMemo(
-    () => (redemptionFilteredRouteActive ? filterRedemptionRowLevel(redemptionRowLevelRows, filters) : []),
-    [redemptionRowLevelRows, filters, redemptionFilteredRouteActive]
+    () => (redemptionFilteredRouteActive && redemptionRowLevelStore ? makePool(redemptionRowLevelStore, (r) => passesRowLevel(r, rFilters)) : null),
+    [redemptionRowLevelStore, rFilters, redemptionFilteredRouteActive]
   )
   // FY restriction lifted (Month and every other filter still applied) —
   // the exact-count counterpart to `redemptionRowsAllFY`, for Summary's
   // "By Year" bucket x FY matrix cells.
   const redemptionRowLevelAllFY = useMemo(
-    () => (redemptionAllFYRouteActive ? filterRedemptionRowLevel(redemptionRowLevelRows, filters, { skipFY: true }) : []),
-    [redemptionRowLevelRows, filters, redemptionAllFYRouteActive]
+    () => (redemptionAllFYRouteActive && redemptionRowLevelStore ? makePool(redemptionRowLevelStore, (r) => passesRowLevel(r, rFilters, { skipFY: true })) : null),
+    [redemptionRowLevelStore, rFilters, redemptionAllFYRouteActive]
   )
-  const redemptionRowLevelReady = redemptionRowLevelRows.length > 0
+  const redemptionRowLevelReady = redemptionRowLevelStore !== null
 
   // Route-gated exactly like the 5 pools above — only Redemption · F&B ever
   // reads heroProductsCube.parquet, so a filter click on any other page must
@@ -895,8 +896,8 @@ export function FilterProvider({ children }) {
   // consistent with the shared pattern) can't cause a spurious recompute.
   const heroProductsRouteActive = HERO_PRODUCTS_ROW_LEVEL_ROUTES.includes(pathname)
   const heroProductsRowLevelFiltered = useMemo(
-    () => (heroProductsRouteActive ? filterHeroProductsRowLevel(heroProductsRowLevelRows, filters) : []),
-    [heroProductsRowLevelRows, filters, heroProductsRouteActive]
+    () => (heroProductsRouteActive ? filterHeroProductsRowLevel(heroProductsRowLevelRows, dFilters) : []),
+    [heroProductsRowLevelRows, dFilters, heroProductsRouteActive]
   )
   // Top-15 by ItemBillValue, in Lacs — replaces the old static
   // heroProducts.json top-15 (whole-dataset, never moved with the filters).
@@ -924,20 +925,20 @@ export function FilterProvider({ children }) {
   // Overview.jsx's summary panel only ever renders when both are true, so
   // there's no case where an empty pool here should read as "zero
   // activity" instead of "not applicable."
-  const isDateRangeAvailable = dateRangeAvailable(filters)
-  const dailyRangeActive = isDateRangeAvailable && !!filters.dateRange.start
+  const isDateRangeAvailable = dateRangeAvailable(dFilters)
+  const dailyRangeActive = isDateRangeAvailable && !!dFilters.dateRange.start
   const dailyActivationRows = useMemo(() => {
     if (!dailyRangeActive || !dailyCubes) return []
-    const start = filters.dateRange.start
-    const end = filters.dateRange.end || start
-    return filterDaily(dailyCubes.dailyActivationCube, filters, start, end)
-  }, [dailyCubes, filters, dailyRangeActive])
+    const start = dFilters.dateRange.start
+    const end = dFilters.dateRange.end || start
+    return filterDaily(dailyCubes.dailyActivationCube, dFilters, start, end)
+  }, [dailyCubes, dFilters, dailyRangeActive])
   const dailyRedemptionRows = useMemo(() => {
     if (!dailyRangeActive || !dailyCubes) return []
-    const start = filters.dateRange.start
-    const end = filters.dateRange.end || start
-    return filterDaily(dailyCubes.dailyRedemptionCube, filters, start, end)
-  }, [dailyCubes, filters, dailyRangeActive])
+    const start = dFilters.dateRange.start
+    const end = dFilters.dateRange.end || start
+    return filterDaily(dailyCubes.dailyRedemptionCube, dFilters, start, end)
+  }, [dailyCubes, dFilters, dailyRangeActive])
 
   // Options are derived from the full, unfiltered cubes so the dropdowns
   // never shrink based on other active filters — with one deliberate
@@ -990,7 +991,7 @@ export function FilterProvider({ children }) {
     // keeps every month; the NONE_SELECTED sentinel (every FY explicitly
     // deselected) correctly yields no months, since no row can match.
     const fys = [...new Set(allMonths.map(fyOf))].sort()
-    const fySelection = filters.fy
+    const fySelection = dFilters.fy
     const fyIsNoneSelected = fySelection.length === 1 && fySelection[0] === NONE_SELECTED
     const months = fyIsNoneSelected
       ? []
@@ -1035,7 +1036,7 @@ export function FilterProvider({ children }) {
     // cover, NOT narrowed by the FY filter — Channel Performance uses it to
     // keep its market-channel history inside the dashboard's own data window.
     return { regions, activationSources, redemptionSources, cardTypes, months, fys, denominations, weekdays, dateBounds, allMonths }
-  }, [data, filters.fy])
+  }, [data, dFilters.fy])
 
   // The month(s) comparisons treat as "current". Explicit Month selection
   // wins; otherwise default to the latest month present under the rest of
@@ -1056,17 +1057,17 @@ export function FilterProvider({ children }) {
   // numbers for a selection that matches zero rows" principle every other
   // filter combination on this app already follows.
   const comparisonMonths = useMemo(() => {
-    const isNoneSelected = filters.month.length === 1 && filters.month[0] === NONE_SELECTED
+    const isNoneSelected = dFilters.month.length === 1 && dFilters.month[0] === NONE_SELECTED
     if (isNoneSelected) return []
-    const isRealRestriction = filters.month.length > 0 && filters.month.length < options.months.length
-    if (isRealRestriction) return [...filters.month].sort()
+    const isRealRestriction = dFilters.month.length > 0 && dFilters.month.length < options.months.length
+    if (isRealRestriction) return [...dFilters.month].sort()
     const allMonths = [...new Set([...activationRowsAllMonths.map((r) => r.YearMonth), ...redemptionRowsAllMonths.map((r) => r.YearMonth)])].sort()
     const latest = allMonths[allMonths.length - 1]
     return latest ? [latest] : []
-  }, [filters.month, options.months, activationRowsAllMonths, redemptionRowsAllMonths])
+  }, [dFilters.month, options.months, activationRowsAllMonths, redemptionRowsAllMonths])
 
-  const value = {
-    filters,
+  const value = useMemo(() => ({
+    filters: dFilters,
     setFilter,
     setDateRange,
     resetFilters,
@@ -1113,13 +1114,27 @@ export function FilterProvider({ children }) {
     dailyError,
     isLoading: !data && !error,
     error
-  }
+  }), [dFilters, setFilter, setDateRange, resetFilters, filteredActivation, filteredRedemption, channelTransactionsRows, giftCardTransactionRows, activationRowsAllMonths, redemptionRowsAllMonths, activationRowsForComparison, redemptionRowsForComparison, activationRowsAllFY, redemptionRowsAllFY, comparisonMonths, options, cohortRows, cohortRowsByActivation, cohortRowsForComparison, cohortRowsAllFY, loadCohortCube, cohortLoading, cohortError, cohortRowLevelFiltered, cohortRowLevelByActivation, cohortRowLevelAllFY, redemptionRowLevelFiltered, redemptionRowLevelAllFY, redemptionRowLevelReady, loadRedemptionRowLevel, redemptionRowLevelLoading, redemptionRowLevelError, heroProductsRowLevelRows, heroProductsTop15, heroProductsReady, loadHeroProductsRowLevel, heroProductsLoading, heroProductsError, isDateRangeAvailable, dailyActivationRows, dailyRedemptionRows, loadDailyCubes, dailyCubes, dailyLoading, dailyError, data, error, error])
 
-  return <FilterContext.Provider value={value}>{children}</FilterContext.Provider>
+  const controls = useMemo(() => ({ filters, setFilter, setDateRange, resetFilters, dataPending, countsPending }), [filters, setFilter, setDateRange, resetFilters, dataPending, countsPending])
+
+  return (
+    <FilterControlsContext.Provider value={controls}>
+      <FilterContext.Provider value={value}>{children}</FilterContext.Provider>
+    </FilterControlsContext.Provider>
+  )
 }
 
 export function useFilters() {
   const ctx = useContext(FilterContext)
   if (!ctx) throw new Error('useFilters must be used within FilterProvider')
+  return ctx
+}
+
+// For the filter controls only: the live (urgent) selection, so ticking an
+// option and closing the dropdown never waits on the data recompute.
+export function useFilterControls() {
+  const ctx = useContext(FilterControlsContext)
+  if (!ctx) throw new Error('useFilterControls must be used within FilterProvider')
   return ctx
 }

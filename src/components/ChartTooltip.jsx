@@ -26,7 +26,7 @@ export default function ChartTooltip({ active, payload, label, formatter, valueS
               <span className="font-semibold tabular-nums text-right">
                 {formatter ? formatter(p.value) : fmtLacs(p.value)}
                 {valueSuffix || ''}
-                {count != null && <span className="block font-normal text-white/60">{fmtNumber(count)} {unit}</span>}
+                {count != null && <span className="card-count block font-normal text-white/60">{fmtNumber(count)} {unit}</span>}
               </span>
             </div>
           )

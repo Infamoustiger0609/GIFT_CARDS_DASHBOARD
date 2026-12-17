@@ -38,7 +38,7 @@ export default function Trends() {
   // the 2026-09-16 CLAUDE.md entry for the full audit/before-after).
   const monthExactCounts = useMemo(() => {
     if (!redemptionRowLevelReady) return null
-    const months = [...new Set(redemptionRowLevelFiltered.map((r) => r.YearMonth))]
+    const months = redemptionRowLevelFiltered.values('YearMonth')
     return exactCardCountByBucket(
       redemptionRowLevelFiltered,
       months.map((m) => ({ key: m, predicate: (r) => r.YearMonth === m }))

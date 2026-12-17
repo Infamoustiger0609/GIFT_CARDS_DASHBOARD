@@ -3,6 +3,7 @@
 // filter, only group/sum.
 
 import { WEEKEND_DAYS, HEAD_ORDER } from './constants'
+import { countDistinct, countBuckets, countByKey, countWeekSlots } from './rowStore'
 
 export function sumBy(rows, field) {
   let total = 0
@@ -28,48 +29,8 @@ export function sumBy(rows, field) {
 // `redeemedCount`) — a cancellation is a reversal event, not a second
 // distinct card to count.
 
-// 2026-12-17 perf fix. `redemption_rowlevel.parquet` is read with `CardNumber`
-// as a BigInt per row (~2.2M rows); a `Set<bigint>` pass over that took
-// ~1s per call in Node and several seconds in the browser, and Overview /
-// Summary / Card Journey make 10-30 such passes on EVERY filter click
-// (measured: 5s Overview FY click, 14s Summary, almost all of it in these
-// Set builds). FilterContext's parquet loader now interns each CardNumber to
-// a dense integer id 0..n-1 ONCE at load (in place — the field keeps its
-// name and the row keeps its shape) and tells us how many ids exist via
-// setCardIdSpace(); distinct counting is then a flag array lookup instead of
-// a hashed BigInt insert (~5x faster per pass, measured). Exactness is
-// unchanged — an id is 1:1 with a CardNumber, so the count is still
-// COUNT(DISTINCT CardNumber). If the id space was never set (rows that did
-// not come through the loader), it falls back to a plain Set.
-let cardIdSpace = 0
-export function setCardIdSpace(n) {
-  cardIdSpace = n
-}
-class DistinctCards {
-  constructor() {
-    this.flags = cardIdSpace > 0 ? new Uint8Array(cardIdSpace) : null
-    this.set = this.flags ? null : new Set()
-    this.size = 0
-  }
-  add(id) {
-    if (this.flags) {
-      if (this.flags[id] === 0) {
-        this.flags[id] = 1
-        this.size++
-      }
-    } else {
-      this.set.add(id)
-      this.size = this.set.size
-    }
-  }
-}
-export function exactCardCount(rows) {
-  const seen = new DistinctCards()
-  for (const r of rows) {
-    if (r.Head === 'Cancellation') continue
-    seen.add(r.CardNumber)
-  }
-  return seen.size
+export function exactCardCount(pool) {
+  return countDistinct(pool)
 }
 
 // Per-bucket exact counts — for every "by Region"/"by Head"/"by Format"/
@@ -96,15 +57,8 @@ export function exactCardCount(rows) {
 // (unavoidable, since each row genuinely needs checking against each
 // bucket), but exactly ONE array traversal instead of 2*B, with no
 // intermediate `.filter()` array allocations.
-export function exactCardCountByBucket(rows, buckets) {
-  const sets = buckets.map(() => new DistinctCards())
-  for (const r of rows) {
-    if (r.Head === 'Cancellation') continue
-    for (let i = 0; i < buckets.length; i++) {
-      if (buckets[i].predicate(r)) sets[i].add(r.CardNumber)
-    }
-  }
-  return buckets.map((b, i) => ({ key: b.key, count: sets[i].size }))
+export function exactCardCountByBucket(pool, buckets) {
+  return countBuckets(pool, buckets)
 }
 
 // Single-key variant of exactCardCountByBucket(), for the case where every
@@ -115,20 +69,8 @@ export function exactCardCountByBucket(rows, buckets) {
 // per-row work for no reason once every bucket is really just "group by
 // keyFn(row)". Calls `keyFn` exactly once per row instead of once per
 // bucket per row.
-export function exactCardCountByKey(rows, keyFn) {
-  const sets = new Map()
-  for (const r of rows) {
-    if (r.Head === 'Cancellation') continue
-    const key = keyFn(r)
-    if (key == null) continue
-    let s = sets.get(key)
-    if (!s) {
-      s = new DistinctCards()
-      sets.set(key, s)
-    }
-    s.add(r.CardNumber)
-  }
-  return Object.fromEntries([...sets].map(([k, s]) => [k, s.size]))
+export function exactCardCountByKey(pool, keyFn) {
+  return countByKey(pool, keyFn)
 }
 
 // Exact-count counterpart to weekSlotBreakdown()'s own Weekday/Weekend
@@ -138,14 +80,8 @@ export function exactCardCountByKey(rows, keyFn) {
 // re-deriving the weekend/weekday split a second time.
 // 2026-09-16 perf fix: same single-pass rewrite as exactCardCountByBucket
 // above (was 2 separate `.filter()` + Set-build passes).
-export function exactWeekSlotCardCounts(rows) {
-  const weekday = new DistinctCards()
-  const weekend = new DistinctCards()
-  for (const r of rows) {
-    if (r.Head === 'Cancellation') continue
-    ;(WEEKEND_DAYS.has(r.Weekday) ? weekend : weekday).add(r.CardNumber)
-  }
-  return { Weekday: weekday.size, Weekend: weekend.size }
+export function exactWeekSlotCardCounts(pool) {
+  return countWeekSlots(pool)
 }
 
 export function groupSum(rows, keyField, valueFields) {

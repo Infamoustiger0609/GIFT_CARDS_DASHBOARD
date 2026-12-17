@@ -1,7 +1,7 @@
 import React from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import FilterBar from './FilterBar'
-import { useFilters } from '../lib/FilterContext'
+import { useFilters, useFilterControls } from '../lib/FilterContext'
 
 // `disabled: true` on any tab renders it as a plain non-clickable label
 // with a "Under development" tooltip instead of a working nav link — set
@@ -41,8 +41,9 @@ function DataStatus({ isLoading, error }) {
 
 export default function Layout() {
   const { isLoading, error } = useFilters()
+  const { countsPending } = useFilterControls()
   return (
-    <div className="min-h-screen bg-cream">
+    <div className="min-h-screen bg-cream" data-counts-pending={countsPending ? 'true' : 'false'}>
       {/* Header + filter bar stick together as one unit — sticking them
           separately would need a hardcoded offset equal to the header's
           height, which itself changes when the nav wraps on narrow screens. */}
@@ -107,6 +108,11 @@ export default function Layout() {
           as one continuous block otherwise, more gap than the 2026-08-12
           "compacted filter bar" pass was aiming for. */}
       <main className="max-w-[1400px] mx-auto px-4 md:px-6 pt-3 pb-6">
+        {countsPending && (
+          <div className="fixed bottom-3 right-4 z-50 rounded-md bg-navy px-3 py-1.5 text-xs font-semibold text-white shadow-lg animate-pulse" role="status">
+            Updating card counts…
+          </div>
+        )}
         <DataStatus isLoading={isLoading} error={error} />
         {!isLoading && !error && <Outlet />}
       </main>

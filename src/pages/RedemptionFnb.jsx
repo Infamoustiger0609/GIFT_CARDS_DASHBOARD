@@ -37,7 +37,7 @@ export default function RedemptionFnb() {
   useEffect(() => {
     loadHeroProductsRowLevel()
   }, [loadHeroProductsRowLevel])
-  const fnbRowLevel = useMemo(() => redemptionRowLevelFiltered.filter((r) => r.Head === 'F&B'), [redemptionRowLevelFiltered])
+  const fnbRowLevel = useMemo(() => redemptionRowLevelFiltered?.filter((r) => r.Head === 'F&B'), [redemptionRowLevelFiltered])
 
   // 2026-08-29: MTD/QTD(Q1-Q4 dropdown)/YTD preset control, via the same
   // shared usePresetWindow() hook every other page's KPI ribbon now uses —

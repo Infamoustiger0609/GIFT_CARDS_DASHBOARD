@@ -10,7 +10,7 @@ import {
   computeNettedBucketFYSeries,
   kpiDeltas
 } from '../lib/comparisons'
-import { exactCardCount } from '../lib/aggregate'
+import { exactCardCountByBucket } from '../lib/aggregate'
 import { fyOf } from '../lib/constants'
 import { fmtLacs, fmtNumber } from '../lib/format'
 
@@ -226,21 +226,28 @@ export default function MetricComparisonCard({
   // side does — "how many distinct cards have a real row in this bucket"
   // is well-defined without it, unlike an amount, which does need
   // cancellations folded in somewhere.
+  // 2026-12-17: every exact count on this card is collected into two spec
+  // lists (current period / all-FY) and resolved with ONE pass over each row
+  // pool (lib/rowStore.js), instead of one pass per bucket per FY per nested
+  // row. Each spec is the same predicate the old per-bucket
+  // `exactCardCount(rows.filter(pred))` used (parent AND child for nested
+  // rows, FY AND bucket for the FY matrix), so the counts are identical.
+  const bucketList = bucketsWithOther || buckets || []
+  const currentSpecs = []
+  const fySpecs = []
   if (exactCountRows) {
-    total.count = exactCardCount(exactCountRows)
-    const bucketList = bucketsWithOther || buckets || []
+    currentSpecs.push({ predicate: () => true, set: (c) => { total.count = c } })
     for (const b of bucketRows) {
       const bucket = bucketList.find((bb) => bb.key === b.key)
-      if (bucket) b.count = exactCardCount(exactCountRows.filter(bucket.predicate))
+      if (bucket) currentSpecs.push({ predicate: bucket.predicate, set: (c) => { b.count = c } })
     }
   }
   if (exactCountRowsAllFY) {
-    const bucketList = bucketsWithOther || buckets || []
     for (const br of bucketFYRows) {
       const bucket = bucketList.find((bb) => bb.key === br.key)
       if (!bucket) continue
       for (const fy of Object.keys(br.byFY)) {
-        br.byFY[fy].count = exactCardCount(exactCountRowsAllFY.filter((r) => fyOf(r.YearMonth) === fy && bucket.predicate(r)))
+        fySpecs.push({ predicate: (r) => fyOf(r.YearMonth) === fy && bucket.predicate(r), set: (c) => { br.byFY[fy].count = c } })
       }
     }
   }
@@ -250,23 +257,30 @@ export default function MetricComparisonCard({
       const nb = nestedByParentKey[parentKey]
       if (!parentBucket || !nb) continue
       if (exactCountRows) {
-        const parentExactRows = exactCountRows.filter(parentBucket.predicate)
         for (const cr of nb.current) {
           const cb = nested.buckets.find((bb) => bb.key === cr.key)
-          if (cb) cr.count = exactCardCount(parentExactRows.filter(cb.predicate))
+          if (cb) currentSpecs.push({ predicate: (r) => parentBucket.predicate(r) && cb.predicate(r), set: (c) => { cr.count = c } })
         }
       }
       if (exactCountRowsAllFY) {
-        const parentExactRowsAllFY = exactCountRowsAllFY.filter(parentBucket.predicate)
         for (const br of nb.byYear) {
           const cb = nested.buckets.find((bb) => bb.key === br.key)
           if (!cb) continue
           for (const fy of Object.keys(br.byFY)) {
-            br.byFY[fy].count = exactCardCount(parentExactRowsAllFY.filter((r) => fyOf(r.YearMonth) === fy && cb.predicate(r)))
+            fySpecs.push({
+              predicate: (r) => parentBucket.predicate(r) && fyOf(r.YearMonth) === fy && cb.predicate(r),
+              set: (c) => { br.byFY[fy].count = c }
+            })
           }
         }
       }
     }
+  }
+  if (exactCountRows && currentSpecs.length > 0) {
+    exactCardCountByBucket(exactCountRows, currentSpecs.map((sp, i) => ({ key: i, predicate: sp.predicate }))).forEach((e) => currentSpecs[e.key].set(e.count))
+  }
+  if (exactCountRowsAllFY && fySpecs.length > 0) {
+    exactCardCountByBucket(exactCountRowsAllFY, fySpecs.map((sp, i) => ({ key: i, predicate: sp.predicate }))).forEach((e) => fySpecs[e.key].set(e.count))
   }
 
   const hasAnyData = rows.length > 0 || rowsAllFY.length > 0

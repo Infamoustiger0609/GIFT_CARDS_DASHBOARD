@@ -456,7 +456,7 @@ export default function CardJourney() {
   // own name for the redemption-event month), built from
   // `cohortRowLevelAllFY` (FilterContext.jsx) rather than `cohortRowsAllFY`.
   const cohortYoyByFYRowLevel = useMemo(
-    () => cohortRowLevelAllFY.filter((r) => fyOf(r.ActivationYearMonth) === fyOf(r.YearMonth)),
+    () => cohortRowLevelAllFY?.filter((r) => fyOf(r.ActivationYearMonth) === fyOf(r.YearMonth)),
     [cohortRowLevelAllFY]
   )
   // 2026-09-16 perf fix: the exact-count branch used to re-filter
@@ -658,7 +658,7 @@ export default function CardJourney() {
   // `RedemptionYearMonth`).
   const spilloverExactByMonth = useMemo(() => {
     if (!redemptionRowLevelReady) return null
-    const months = [...new Set(cohortRowLevelByActivation.map((r) => r.YearMonth))]
+    const months = cohortRowLevelByActivation.values('YearMonth')
     return exactCardCountByBucket(
       cohortRowLevelByActivation,
       months.map((m) => ({ key: m, predicate: (r) => r.YearMonth === m }))

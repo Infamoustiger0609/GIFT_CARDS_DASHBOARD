@@ -74,3 +74,14 @@ h1, h2, h3, h4, .font-serif {
   border-color: #c8952e !important;
   box-shadow: 0 0 0 1px #c8952e !important;
 }
+
+/* 2026-12-17: while the row-level distinct-card counts are still catching up
+   to a filter change (FilterContext `countsPending`), hide every count that
+   could belong to the previous filter instead of showing it stale — the
+   count-ghost captions are already invisible until selected, so this blocks
+   selecting them too, and the tooltip count lines are blanked. A visible
+   "Updating card counts…" strip (Layout) marks the state. */
+[data-counts-pending='true'] .count-ghost,
+[data-counts-pending='true'] .card-count {
+  visibility: hidden;
+}

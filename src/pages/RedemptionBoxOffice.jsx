@@ -35,7 +35,7 @@ export default function RedemptionBoxOffice() {
   // is scoped (Head='Box Office'), read from the exact-count source
   // instead of the netted cube-level pool — no netting/attribution needed
   // for a count (see exactCardCount()'s own doc comment).
-  const boxOfficeRowLevel = useMemo(() => redemptionRowLevelFiltered.filter((r) => r.Head === 'Box Office'), [redemptionRowLevelFiltered])
+  const boxOfficeRowLevel = useMemo(() => redemptionRowLevelFiltered?.filter((r) => r.Head === 'Box Office'), [redemptionRowLevelFiltered])
 
   // 2026-08-29: MTD/QTD(Q1-Q4 dropdown)/YTD preset control, via the same
   // shared usePresetWindow() hook Overview.jsx/CardJourney.jsx/Activation.jsx
@@ -158,8 +158,8 @@ export default function RedemptionBoxOffice() {
   // ticket pool (Box Office + Online, no netting needed — Cancellation
   // rows are excluded from both Head filters below by construction).
   const ticketRowLevel = useMemo(
-    () => [...boxOfficeRowLevel, ...redemptionRowLevelFiltered.filter((r) => r.Head === 'Online')],
-    [boxOfficeRowLevel, redemptionRowLevelFiltered]
+    () => redemptionRowLevelFiltered?.filter((r) => r.Head === 'Box Office' || r.Head === 'Online'),
+    [redemptionRowLevelFiltered]
   )
   const sourceChartData = useMemo(
     () =>
