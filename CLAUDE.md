@@ -9872,6 +9872,56 @@ months" wording and en-IN "Sept" (unchanged, noted 2026-11-18);
 (3) the brief's channel date range does not match the file, so confirm which
 is intended; (4) `src/data/` is an empty directory.
 
+## 2026-12-17 — Filter-click lag investigation: not caused by the Apr 2025 data
+trim; exact distinct-card counting made ~25-30% cheaper
+
+**Reported**: FY/Month clicks lag, dropdown hover stutters, "smooth before the
+data trim / derive-options change". Measured on a production build
+(`vite preview`, headless Edge, click -> two animation frames, plus CDP CPU
+profiles; this machine was also under other load, so absolute numbers swing
+~2x run to run — only interleaved A/B runs are comparable).
+
+**Not the Dec 16 change.** `git diff full-history-oct26 -- src` is 5 files
+(cohort-pool start-month guard, `options.allMonths`, Breakage N/A,
+Channel Performance window). None adds a scan to the click path
+(`activationStartYM` and `allMonths` are memoised on `data`/`filters.fy`). A
+worktree build of the tag's src against the SAME current data was equally
+slow (Overview FY click ~5.7s vs ~5.1s, Summary 14-27s vs 7-31s). The context
+`value` object is a new object each render, but identical in the tag, and
+every consumer re-renders on a filter click anyway. Route gating still holds:
+cohort pools only on `/card-journey`, row-level pools only on
+`/`,`/redemption/*`,`/summary`,`/trends`; no memo depends on a per-click value
+other than `filters`.
+
+**Real cause (pre-existing since 2026-09-16)**: every filter click re-filters
+`redemption_rowlevel.parquet` (2.19M row objects) into several pools and then
+Overview/Summary/Card Journey make 10-30 exact `COUNT(DISTINCT CardNumber)`
+passes over them (Set of BigInt). Baseline per click on Overview: 5-7s
+(CPU profile: ~3s in those loops, ~1s in `passesRedemptionRowLevelCommon`,
+~1s+ GC from the filtered copies); Summary 14s+; Box Office ~1.5s. Hover: no
+long tasks while hovering 12 options, no `backdrop-filter` /
+`transition: all` anywhere, react-select hover only re-renders the Select —
+hover only stutters when it lands while a click's multi-second task is running.
+
+**Fix (only what was proven)**: `parquet` loader interns each BigInt
+`CardNumber` to a dense int once at load (`FilterContext.jsx`, same field, same
+row shape; max CardNumber 1.0007e15, 1,126,727 distinct) and
+`lib/aggregate.js` counts distinct with a flag array (`DistinctCards`) instead
+of a `Set<bigint>` (microbench 1.0s -> 0.2s per 2.2M-row pass). Exactness
+unchanged. Interleaved A/B CPU-profiled Overview FY click: before 10.7 / 10.7 /
+11.8s, after 8.2 / 9.2 / 7.8s (~25-30% less, loaded machine). Every displayed
+card count on Overview, Box Office, F&B, Summary, Trends and the filtered
+state was identical old vs new; Card Journey differs only because the tag's src
+lacks the Dec 16 pre-Apr-2025 cohort exclusion (13,61,247 -> 10,80,150, the
+already-verified figure). Costs ~1.5-2s extra once at parquet load.
+
+**Not fixed (suspected, structural)**: a click is still 4-8s on Overview and
+Summary. Remaining: per-click `.filter()` copies of 2.2M rows (GC ~1.6s),
+`passesRedemptionRowLevelCommon`, bucket predicates run per row per bucket
+(Summary), Overview's four `.filter(r => r.Head===...)` + count passes
+(`Overview.jsx` ~590). A real fix is pre-aggregated count cubes or moving
+filtering to a worker. Left for your decision.
+
 ## Deployment
 
 GitHub → Vercel, auto-deploy on push to `main`. `vercel.json` has the SPA

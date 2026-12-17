@@ -27,8 +27,44 @@ export function sumBy(rows, field) {
 // convention already established dashboard-wide (e.g. Card Journey's own
 // `redeemedCount`) — a cancellation is a reversal event, not a second
 // distinct card to count.
+
+// 2026-12-17 perf fix. `redemption_rowlevel.parquet` is read with `CardNumber`
+// as a BigInt per row (~2.2M rows); a `Set<bigint>` pass over that took
+// ~1s per call in Node and several seconds in the browser, and Overview /
+// Summary / Card Journey make 10-30 such passes on EVERY filter click
+// (measured: 5s Overview FY click, 14s Summary, almost all of it in these
+// Set builds). FilterContext's parquet loader now interns each CardNumber to
+// a dense integer id 0..n-1 ONCE at load (in place — the field keeps its
+// name and the row keeps its shape) and tells us how many ids exist via
+// setCardIdSpace(); distinct counting is then a flag array lookup instead of
+// a hashed BigInt insert (~5x faster per pass, measured). Exactness is
+// unchanged — an id is 1:1 with a CardNumber, so the count is still
+// COUNT(DISTINCT CardNumber). If the id space was never set (rows that did
+// not come through the loader), it falls back to a plain Set.
+let cardIdSpace = 0
+export function setCardIdSpace(n) {
+  cardIdSpace = n
+}
+class DistinctCards {
+  constructor() {
+    this.flags = cardIdSpace > 0 ? new Uint8Array(cardIdSpace) : null
+    this.set = this.flags ? null : new Set()
+    this.size = 0
+  }
+  add(id) {
+    if (this.flags) {
+      if (this.flags[id] === 0) {
+        this.flags[id] = 1
+        this.size++
+      }
+    } else {
+      this.set.add(id)
+      this.size = this.set.size
+    }
+  }
+}
 export function exactCardCount(rows) {
-  const seen = new Set()
+  const seen = new DistinctCards()
   for (const r of rows) {
     if (r.Head === 'Cancellation') continue
     seen.add(r.CardNumber)
@@ -61,7 +97,7 @@ export function exactCardCount(rows) {
 // bucket), but exactly ONE array traversal instead of 2*B, with no
 // intermediate `.filter()` array allocations.
 export function exactCardCountByBucket(rows, buckets) {
-  const sets = buckets.map(() => new Set())
+  const sets = buckets.map(() => new DistinctCards())
   for (const r of rows) {
     if (r.Head === 'Cancellation') continue
     for (let i = 0; i < buckets.length; i++) {
@@ -87,7 +123,7 @@ export function exactCardCountByKey(rows, keyFn) {
     if (key == null) continue
     let s = sets.get(key)
     if (!s) {
-      s = new Set()
+      s = new DistinctCards()
       sets.set(key, s)
     }
     s.add(r.CardNumber)
@@ -103,8 +139,8 @@ export function exactCardCountByKey(rows, keyFn) {
 // 2026-09-16 perf fix: same single-pass rewrite as exactCardCountByBucket
 // above (was 2 separate `.filter()` + Set-build passes).
 export function exactWeekSlotCardCounts(rows) {
-  const weekday = new Set()
-  const weekend = new Set()
+  const weekday = new DistinctCards()
+  const weekend = new DistinctCards()
   for (const r of rows) {
     if (r.Head === 'Cancellation') continue
     ;(WEEKEND_DAYS.has(r.Weekday) ? weekend : weekday).add(r.CardNumber)

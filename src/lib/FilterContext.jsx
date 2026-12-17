@@ -5,6 +5,7 @@ import { compressors } from 'hyparquet-compressors'
 import { fyOf, WEEKEND_DAYS, WEEKDAY_ORDER, NONE_SELECTED, DENOM_ORDER } from './constants'
 import { REDEMPTION_MODES, redemptionModeOf } from './redemptionMode'
 import { ACTIVATION_SOURCES, sourceOf } from './activationSource'
+import { setCardIdSpace } from './aggregate'
 
 const FilterContext = createContext(null)
 
@@ -567,6 +568,20 @@ export function FilterProvider({ children }) {
       // its predecessor), so the `hyparquet-compressors` companion
       // package's decoders are required, not optional, for this file.
       .then((rows) => {
+        // Intern BigInt CardNumbers to dense ints once, so every exact
+        // distinct-count pass (see DistinctCards in lib/aggregate.js) is an
+        // array lookup instead of a BigInt hash insert.
+        const ids = new Map()
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i]
+          let id = ids.get(r.CardNumber)
+          if (id === undefined) {
+            id = ids.size
+            ids.set(r.CardNumber, id)
+          }
+          r.CardNumber = id
+        }
+        setCardIdSpace(ids.size)
         setRedemptionRowLevelRows(rows)
       })
       .catch((err) => {
