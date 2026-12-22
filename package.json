@@ -6,6 +6,11 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "predev:cinema": "node scripts/assemble-cinema-public.mjs",
+    "dev:cinema": "vite --mode cinema",
+    "prebuild:cinema": "node scripts/assemble-cinema-public.mjs",
+    "build:cinema": "vite build --mode cinema",
+    "preview:cinema": "vite preview --mode cinema",
     "preview": "vite preview",
     "lint": "eslint ."
   },

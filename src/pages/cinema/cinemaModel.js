@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useFilters } from '../../lib/FilterContext'
 import { NONE_SELECTED } from '../../lib/constants'
+import { loadOnce } from './cinemaData'
 
 // Shared data layer for the Cinema Target pages (landing + detail).
 // Two cubes, loaded lazily and only on these routes (module-level cached
@@ -35,21 +36,6 @@ export const groupOfZone = (z) => GROUPS.find((g) => g.zones.includes(z))
 export const groupBySlug = (slug) => GROUPS.find((g) => g.slug === slug)
 export const matchesSel = (sel, v) => sel.length === 0 || sel.includes(v)
 
-const cache = {}
-function loadOnce(key, url) {
-  if (!cache[key]) {
-    cache[key] = fetch(url)
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        return res.json()
-      })
-      .catch((err) => {
-        cache[key] = null
-        throw err
-      })
-  }
-  return cache[key]
-}
 
 export const yy = (n) => String(n).slice(-2)
 const monthsOfFy = (start) => Array.from({ length: 12 }, (_, i) => (i < 9 ? `${start}-${String(i + 4).padStart(2, '0')}` : `${start + 1}-${String(i - 8).padStart(2, '0')}`))

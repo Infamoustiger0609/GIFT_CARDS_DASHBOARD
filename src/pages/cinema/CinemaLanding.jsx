@@ -21,7 +21,11 @@ const GOLD_PALE = '#fdeec5'
 // Height of the whole screen (title to the chart's minimum height) when --u is 1px; used to cap --u so it fits the free viewport height.
 // Banner and region cards have fixed heights (in --u); the chart panel takes ALL the remaining height.
 const BOTTOM_MARGIN = 16 // px between the chart panel and the viewport bottom
-const CONTENT_HEIGHT = 575
+// Cinema-only build: no title row (title, period label, footer text) above the banner. The ~46u it used goes to
+// taller region cards (+24u) and the chart (the rest), so the screen is used top to bottom.
+const CINEMA = import.meta.env.VITE_APP_MODE === 'cinema'
+const CARDS_H = CINEMA ? 212 : 188
+const CONTENT_HEIGHT = CINEMA ? 553 : 575
 const u = (n) => `calc(var(--u) * ${n})`
 const t = (n) => `max(13px, calc(var(--u) * ${n}))`
 const INK = '#1d1a18' // near-black text in the reference
@@ -207,7 +211,7 @@ function MonthlyPanel({ data, cur }) {
   const axis = niceAxis(Math.max(0, ...data.flatMap((d) => [d.target, d.actual])))
   // A month with no target (no last-year base) has no Target point, instead of a point at 0.
   const plot = data.map((d) => ({ ...d, tgtPlot: d.target > 0 ? d.target : null }))
-  const valText = (v) => `₹${v >= 100 ? Math.round(v).toLocaleString('en-IN') : v.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`
+  const valText = (v) => `₹${v >= 100 ? Math.round(v).toLocaleString('en-IN') : v.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} L`
   // Value label at every point, small and light, in its line's colour with a white halo (a line may pass behind
   // the halo, never through the text). The higher point of a month gets its label above its dot, the lower one
   // below it (equal values: Target above, Actual below), 10px clear of the dot. If that would cross the x axis
@@ -226,13 +230,46 @@ function MonthlyPanel({ data, cur }) {
     const color = which === 'actual' ? ACTUAL_TXT : TARGET_TXT
     const glyph = lfs * 0.75 // digit height
     let ty = null
-    for (const gap of [10, 7, 4]) {
-      if (higher) {
-        const base = y - R - gap
-        if (base - glyph >= MTOP) { ty = base; break }
-      } else {
-        const top = y + R + gap
-        if (top + glyph <= baseY - 2) { ty = top + glyph; break }
+    const txt0 = valText(value)
+    // Candidate positions in preference order (higher: above, lower: below; the opposite side is only tried when the
+    // month has a single point). A candidate is taken only if it stays inside the plot and the label box does not sit
+    // on either line segment next to the dot (e.g. a lone low point at the bottom of a V).
+    const key = which === 'actual' ? 'actual' : 'tgtPlot'
+    const n = plot.length
+    const stepW = n > 1 && plotW ? (plotW - 44 - 8 - 2 * xPad) / (n - 1) : 0
+    const k = Number.isFinite(baseY) ? (baseY - MTOP) / axis.max : 0
+    const segs = []
+    if (stepW > 0 && k > 0) {
+      for (const dir of [-1, 1]) {
+        const nb = plot[index + dir]?.[key]
+        if (nb != null) segs.push([x, y, x + dir * stepW, baseY - nb * k])
+      }
+    }
+    const lw = txt0.length * lfs * 0.6 + 4
+    const hitsLine = (base) => {
+      const l = x - lw / 2, r = x + lw / 2, t = base - glyph - 1, bt = base + 1
+      return segs.some(([x1, y1, x2, y2]) => {
+        for (let i = 0; i <= 40; i++) {
+          const px = x1 + ((x2 - x1) * i) / 40, py = y1 + ((y2 - y1) * i) / 40
+          if (px > l && px < r && py > t && py < bt) return true
+        }
+        return false
+      })
+    }
+    const above = (gap) => { const base = y - R - gap; return base - glyph >= MTOP ? base : null }
+    const below = (gap) => { const top = y + R + gap; return top + glyph <= baseY - 2 ? top + glyph : null }
+    const order = higher ? [above, ...(other == null ? [below] : [])] : [below, ...(other == null ? [above] : [])]
+    outer: for (const side of order) {
+      for (const gap of [10, 7, 4]) {
+        const base = side(gap)
+        if (base != null && !hitsLine(base)) { ty = base; break outer }
+      }
+    }
+    // Nothing clear: keep the plain rule (above for the higher point, below for the lower, tightening the gap).
+    if (ty == null) {
+      for (const gap of [10, 7, 4]) {
+        const base = (higher ? above : below)(gap)
+        if (base != null) { ty = base; break }
       }
     }
     const txt = valText(value)
@@ -352,6 +389,7 @@ export default function CinemaLanding() {
     >
       {/* the app footer line is shown in the title row on this page */}
       <style>{'footer{display:none}'}</style>
+      {!CINEMA && (
       <div className="flex items-baseline flex-wrap shrink-0" style={{ columnGap: u(28), margin: `${u(2)} 0 ${u(10)} ${u(2)}` }}>
         <h1 className="font-serif font-extrabold leading-none whitespace-nowrap" style={{ fontSize: t(34) }}>Cinema Target</h1>
         <div style={{ width: u(300), minWidth: 0 }}>
@@ -359,6 +397,7 @@ export default function CinemaLanding() {
         </div>
         <span className="ml-auto text-right whitespace-nowrap text-warmgray-muted" style={{ fontSize: 10, paddingRight: u(2) }}>PVR INOX Gift Card Analytics · All figures in ₹ Lacs unless noted · Data updates on deploy</span>
       </div>
+      )}
 
       {status && !view && (
         <div className="flex items-center justify-center bg-card border border-warmgray-border rounded-lg text-sm text-warmgray-muted" style={{ height: u(400) }}>{status}</div>
@@ -376,7 +415,7 @@ export default function CinemaLanding() {
               <div key={x} className="absolute w-[2px] -translate-x-1/2" style={{ ...LINE, left: `${x}%`, top: u(15), height: u(15) }} />
             ))}
           </div>
-          <div className="grid grid-cols-4 shrink-0" style={{ gap: u(22), height: u(188) }}>
+          <div className="grid grid-cols-4 shrink-0" style={{ gap: u(22), height: u(CARDS_H) }}>
             {view.groupKpis.map(({ group, kpi, selected }) => (
               <RegionBox key={group.key} to={`/cinema-target/${group.slug}`} group={group} kpi={kpi} dim={!selected} label={view.label} />
             ))}

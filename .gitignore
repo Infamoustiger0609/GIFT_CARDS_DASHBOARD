@@ -11,3 +11,5 @@ yarn-debug.log*
 yarn-error.log*
 .env
 .env.local
+dist-cinema
+public-cinema
