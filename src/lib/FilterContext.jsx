@@ -451,7 +451,7 @@ async function loadCube(path) {
 // redemption_rowlevel.parquet array for it. See each pool's own doc
 // comment above for what it's for and who reads it.
 const COHORT_ROW_LEVEL_ROUTES = ['/card-journey']
-const REDEMPTION_ROW_LEVEL_FILTERED_ROUTES = ['/', '/redemption/box-office', '/redemption/fnb', '/summary', '/trends']
+const REDEMPTION_ROW_LEVEL_FILTERED_ROUTES = ['/', '/redemption/box-office', '/redemption/fnb', '/summary']
 const REDEMPTION_ROW_LEVEL_ALLFY_ROUTES = ['/', '/summary']
 // 2026-09-17: same reasoning — heroProductsCube.parquet's ~294K rows have
 // exactly one consumer (RedemptionFnb.jsx's Hero Products card), confirmed
@@ -474,6 +474,18 @@ export function FilterProvider({ children }) {
   const countsPending =
     rFilters !== filters && (COHORT_ROW_LEVEL_ROUTES.includes(pathname) || REDEMPTION_ROW_LEVEL_FILTERED_ROUTES.includes(pathname))
   const [data, setData] = useState(null)
+  // 2026-12-18: the default selection is data-derived — the latest FY in the
+  // loaded cubes (Month left unrestricted, which the controls show as every
+  // month of that FY ticked); every other filter starts unrestricted. Nothing
+  // is read from or written to localStorage/sessionStorage. The cubes are
+  // loaded into `loaded`, the default is applied, and `data` (which gates the
+  // pages) is only released once the deferred filter copies have caught up, so
+  // no page ever renders — or computes — against an unrestricted selection.
+  const [loaded, setLoaded] = useState(null)
+  const defaultsRef = useRef(DEFAULT_FILTERS)
+  useEffect(() => {
+    if (loaded && !data && dFilters === filters && rFilters === filters && filters === defaultsRef.current) setData(loaded)
+  }, [loaded, data, dFilters, rFilters, filters])
   const [error, setError] = useState(null)
 
   // 2026-08-16: cohortCube.json split out of the eager Promise.all below and
@@ -522,7 +534,12 @@ export function FilterProvider({ children }) {
     // JSON's fetch/field is genuinely unused, not just deferred.
     Promise.all([loadCube('/data/activationCube.json'), loadCube('/data/redemptionCube.json'), loadCube('/data/channelTransactions.json')])
       .then(([activationCube, redemptionCube, channelTransactionsCube]) => {
-        if (!cancelled) setData({ activationCube, redemptionCube, channelTransactionsCube })
+        if (cancelled) return
+        let latest = null
+        for (const cube of [activationCube, redemptionCube]) for (const r of cube) if (latest === null || r.YearMonth > latest) latest = r.YearMonth
+        defaultsRef.current = latest ? { ...DEFAULT_FILTERS, fy: [fyOf(latest)] } : DEFAULT_FILTERS
+        setFilters(defaultsRef.current)
+        setLoaded({ activationCube, redemptionCube, channelTransactionsCube })
       })
       .catch((err) => {
         if (!cancelled) setError(err)
@@ -688,7 +705,7 @@ export function FilterProvider({ children }) {
     setFilters((prev) => ({ ...prev, dateRange: range || { start: null, end: null } }))
   }, [])
 
-  const resetFilters = useCallback(() => setFilters(DEFAULT_FILTERS), [])
+  const resetFilters = useCallback(() => setFilters(defaultsRef.current), [])
 
   const filteredActivation = useMemo(() => (data ? filterActivation(data.activationCube, dFilters) : []), [data, dFilters])
   const filteredRedemption = useMemo(() => (data ? filterRedemption(data.redemptionCube, dFilters) : []), [data, dFilters])

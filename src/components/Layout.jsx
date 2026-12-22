@@ -17,8 +17,8 @@ const TABS = [
   { to: '/activation', label: 'Activation' },
   { to: '/redemption/box-office', label: 'Redemption · Box Office' },
   { to: '/redemption/fnb', label: 'Redemption · F&B' },
-  { to: '/trends', label: 'Trends' },
-  { to: '/cancel-redeem', label: 'Cancel Redeem' }
+  { to: '/cancel-redeem', label: 'Cancel Redeem' },
+  { to: '/cinema-target', label: 'Cinemas' }
 ]
 
 function DataStatus({ isLoading, error }) {

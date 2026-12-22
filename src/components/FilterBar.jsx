@@ -49,7 +49,16 @@ export default function FilterBar() {
   // just not wired to a visible control right now, per request.
   const { dateRangeAvailable, loadDailyCubes, options } = useFilters()
   const { filters, setFilter, setDateRange } = useFilterControls()
-  const onChannelPage = useLocation().pathname === CHANNEL_PAGE_PATH
+  const pathname = useLocation().pathname
+  const onChannelPage = pathname === CHANNEL_PAGE_PATH
+  // Cinema Performance (cinemaActivationCube.json) has only FY/Month
+  // (YearMonth) and Region fields: those three stay live, everything else is
+  // greyed out in place (same layout, no shift) with a plain tooltip.
+  const onCinemaPage = pathname.startsWith('/cinema-target')
+  // A zone detail page is already scoped to one region, so Region is greyed out there.
+  const onCinemaZonePage = /^\/cinema-target\/(north|south|east|west-central)\/?$/i.test(pathname)
+  const noField = onChannelPage || onCinemaPage
+  const offReason = onCinemaPage ? 'Not available on this page' : CHANNEL_PAGE_DISABLED_REASON
 
   return (
     <div className="bg-card border border-warmgray-border rounded-lg px-2.5 py-0.5 relative">
@@ -72,10 +81,10 @@ export default function FilterBar() {
           min={options.dateBounds.min}
           max={options.dateBounds.max}
           onOpen={loadDailyCubes}
-          disabled={onChannelPage || !dateRangeAvailable}
+          disabled={noField || !dateRangeAvailable}
           disabledReason={
-            onChannelPage
-              ? CHANNEL_PAGE_DISABLED_REASON
+            noField
+              ? offReason
               : 'Not available with Card Type, Denomination, Activation Source, or Redemption Source active — those fields don\'t exist on the daily cubes this filter reads.'
           }
         />
@@ -91,8 +100,8 @@ export default function FilterBar() {
           value={filters.week}
           options={WEEK_OPTIONS}
           onChange={(v) => setFilter('week', v)}
-          disabled={onChannelPage}
-          disabledReason={CHANNEL_PAGE_DISABLED_REASON}
+          disabled={noField}
+          disabledReason={offReason}
         />
         {/* 2026-08-15: replaces the old numeric "Day" (1-31) filter, which
             was powered by the lighter "daily" cubes and had to grey out
@@ -107,16 +116,16 @@ export default function FilterBar() {
           value={filters.weekday}
           options={options.weekdays.map((w) => ({ value: w, label: w }))}
           onChange={(v) => setFilter('weekday', v)}
-          disabled={onChannelPage}
-          disabledReason={CHANNEL_PAGE_DISABLED_REASON}
+          disabled={noField}
+          disabledReason={offReason}
         />
         <Select
           label="Region"
           value={filters.region}
           options={options.regions.map((r) => ({ value: r, label: regionLabel(r) }))}
           onChange={(v) => setFilter('region', v)}
-          disabled={onChannelPage}
-          disabledReason={CHANNEL_PAGE_DISABLED_REASON}
+          disabled={onChannelPage || onCinemaZonePage}
+          disabledReason={onCinemaZonePage ? 'Not available on this page' : CHANNEL_PAGE_DISABLED_REASON}
         />
         {/* Two fully independent filters — not a page-aware single "Mode"
             control anymore. Both are always visible: Overview shows both
@@ -132,40 +141,40 @@ export default function FilterBar() {
           value={filters.activationSource}
           options={options.activationSources}
           onChange={(v) => setFilter('activationSource', v)}
-          disabled={onChannelPage}
-          disabledReason={CHANNEL_PAGE_DISABLED_REASON}
+          disabled={noField}
+          disabledReason={offReason}
         />
         <Select
           label="Redemption Source"
           value={filters.redemptionSource}
           options={options.redemptionSources}
           onChange={(v) => setFilter('redemptionSource', v)}
-          disabled={onChannelPage}
-          disabledReason={CHANNEL_PAGE_DISABLED_REASON}
+          disabled={noField}
+          disabledReason={offReason}
         />
         <Select
           label="Card Type"
           value={filters.cardType}
           options={options.cardTypes}
           onChange={(v) => setFilter('cardType', v)}
-          disabled={onChannelPage}
-          disabledReason={CHANNEL_PAGE_DISABLED_REASON}
+          disabled={noField}
+          disabledReason={offReason}
         />
         <Select
           label="Ticket / F&B"
           value={filters.ticketFnb}
           options={TICKET_FNB_OPTIONS}
           onChange={(v) => setFilter('ticketFnb', v)}
-          disabled={onChannelPage}
-          disabledReason={CHANNEL_PAGE_DISABLED_REASON}
+          disabled={noField}
+          disabledReason={offReason}
         />
         <Select
           label="Denomination"
           value={filters.denomination}
           options={options.denominations}
           onChange={(v) => setFilter('denomination', v)}
-          disabled={onChannelPage}
-          disabledReason={CHANNEL_PAGE_DISABLED_REASON}
+          disabled={noField}
+          disabledReason={offReason}
         />
       </div>
     </div>

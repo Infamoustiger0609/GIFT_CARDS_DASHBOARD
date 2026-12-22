@@ -9980,6 +9980,241 @@ body should be split into memoised sections. Next step if more is needed: move
 cube filtering and the comparison math into a Web Worker (not started). Store
 build adds one-off time at parquet load; not measured separately.
 
+## 2026-12-17 — New "Cinema Performance" page (last tab); Trends removed
+
+**Trends removed**: `pages/Trends.jsx`, its route (now `/trends` -> `<Navigate to="/" replace />`
+so old bookmarks don't land on a blank page), its nav tab, its `/trends` entry in
+`REDEMPTION_ROW_LEVEL_FILTERED_ROUTES` (FilterContext.jsx), and `countFormatter`
+(ChartTooltip.jsx — only Trends used it). `weekSlotBreakdown`/`exactWeekSlotCardCounts`
+stay: Overview and Card Journey still use them. Doc comments in aggregate.js still
+mention Trends by name (history, left alone).
+
+**New page** `/cinema-performance` (`pages/CinemaPerformance.jsx`), reading only
+`public/data/cinemaActivationCube.json` (335 cinemas x month, Apr 2025 - Nov 2026;
+file untouched, name unchanged). Fetched by the page itself on first mount (module-level
+cached promise) — no FilterContext change, so no other page pays for it. Everything is
+derived from the cube: current FY = latest FY in the file, last FY = the one before,
+months to date = current-FY months present. FYs are named by start year on this page
+only ("FY26 (Apr – Nov 26)" vs "FY25 (Apr 25 – Mar 26)"), not the dashboard's "FY2026-27".
+Target = 1.2 x last FY (full-year per cinema; "same months" = 1.2 x LY same months).
+Growth = TY / LY same months - 1; Achievement = TY / target same months; zero base ->
+"N/A" (never 0%/inf/NaN); cinemas with no FY25 at all -> "No base" for target,
+achievement and variance. Zone (own `<select>`: All/North/East/South/West/Central) drives
+the KPI cards, table, total row and the note counts together. Table: sticky header, own
+scroll, sortable, default FY26-actual descending, total row pinned in `<tfoot>`.
+Amounts: ₹ L with Indian grouping and 2 decimals, switching to ₹ Cr only at/above 100 Cr
+(so today everything reads in L, as in the checks below); sign always shown on variance.
+
+**Filters**: FilterBar renders a single "Filters don't apply to this page" line on this
+route instead of the controls; stored filter values are untouched, so every other page
+is exactly as left (verified: FY narrowed on Activation -> Cinema Performance -> back,
+Activation unchanged at ₹5,243 L).
+
+**Verified against the file** (Node first, then live): Total LY same months ₹854.05 L,
+TY ₹458.59 L, Budget ₹1,024.86 L, Growth -46.3%, Achievement 44.7%, Variance -₹566.27 L,
+FY25 full ₹1,107.02 L; East 90.32* / 77.65 / 108.38 / -14.0%; North 419.37 / 171.29 /
+503.25 / -59.2%; South 125.01 / 104.44 / 150.02 / -16.5%; West 219.35 / 101.50 / 263.22 /
+-53.7%; Central LY 0, TY 3.72, growth and achievement N/A. 335 cinemas, 9 "No base",
+47 with FY25 but no FY26 activity, 16 with FY25 only after the months to date.
+*East LY is exactly ₹90,31,500 = 90.315 L, a true half: displays 90.32 (round half up),
+the brief says 90.31. Zero console errors on all 10 pages; cards equal width at
+1024/1280/1366 px with no clipping.
+
+**Judgement calls**: with a single zone selected only that zone's card shows (a "Total"
+card would duplicate it). Totals/zone KPIs include FY26 activity of the 9 no-base cinemas
+in TY (as the brief's numbers do). Variance for the 16 "N/A achievement" cinemas is
+TY - 0 (shown as a positive number). Zero variance prints without a sign.
+
+## 2026-12-18 — Cinema Performance uses the normal filters; default filter state is data-derived
+
+**Layout audit**: `git diff HEAD` on Layout.jsx/App.jsx/FilterBar.jsx and CSS showed no
+spacing/size/font/colour change anywhere — Layout.jsx differs only by the nav items
+(Trends out, Cinema Performance last). The earlier FilterBar replacement (a note box on
+the Cinema route) was reverted, as was the unrelated `countFormatter` removal in
+ChartTooltip.jsx. The visible "broken ribbon" is the nav wrapping onto a second row
+because "Cinema Performance" is far longer than "Trends": measured header height 92px
+(2 rows) at 1200-1300px wide, 48px (1 row) from 1366px up; with the short label the
+same page stays 1 row down to 1280px. Fixed afterwards (same day) by shortening ONLY the
+nav label to "Cinemas" (Layout.jsx; the page title stays "Cinema Performance"): header is 48px,
+one row, identical to the previous commit at 1280/1366/1440/1536/1680/1920 and at 110%/125%
+zoom on 1920; nav block sits ~12px further left because "Cinemas" is slightly wider than "Trends".
+
+**Cinema Performance now follows FY, Month and Region** (page's own Zone dropdown and the
+"Filters don't apply" box removed). Region options (CENTRAL/EAST/NORTH/SOUTH/WEST) equal the
+cube's Region_Clean values 1:1. FilterBar greys out Date Range, Week, Weekday, Activation
+Source, Redemption Source, Card Type, Ticket/F&B and Denomination on this route (same
+place and size, tooltip "Not available on this page"). Rules: selected FY = latest of the
+FY selection (none/several -> latest, same anchoring rule as the rest of the dashboard);
+TY = selected months of it (Month empty = every month of that FY in the cube); LY = same
+months one year earlier; Budget = 1.2 x LY; "FY25 actual" column = full previous FY; zone
+cards for unselected regions are dimmed (opacity-40), the Total card follows the Region
+selection. No prior-FY data (e.g. FY2025-26 selected) -> "No base"/"N/A" plus a one-line
+note, never 0%/inf/NaN. Column/period labels derive from the selection.
+
+**Default filters**: on load FilterProvider sets FY = latest FY found in the activation/
+redemption cubes (Month left unrestricted = all months of that FY ticked; everything else
+unrestricted) and releases `data` (the page gate) only after the deferred filter copies have
+caught up, so no page renders an unrestricted state first. `resetFilters` returns to the
+same default. There is no localStorage/sessionStorage use anywhere in src/.
+
+**Verified** (cube values computed in Node, then live): default Total LY 854.05 / TY 458.59 /
+Budget 1,024.86 / -46.3% / 44.7%; Nov 2026 only TY 60.36 / LY 29.35 / Budget 35.22 / growth
++105.7% (exact 105.68%; brief said 105.6 — rounds to .7); Nov + North 19.19 / 12.62 / 15.14 /
++52.1%. Default headline numbers: Overview activation ₹5,243 L (7,39,392 cards), redemption
+₹4,566 L (6,39,736 cards); Summary identical. Header/filter-bar geometry identical on
+Overview and Cinema Performance. Zero console errors on all pages.
+
+## 2026-12-18 — Cinema Performance table: centred, fixed widths, cycling sorts
+
+`CinemaPerformance.jsx` only. Every header, cell and the pinned total row are centred on a
+`table-fixed` layout with `<colgroup>` widths (header/cell/footer left edges and widths differ by
+0px at 1280/1440/1920). KPI cards now run North, South, West, East, Central, Total. Columns:
+Zone, Cinema, FY25 Actual, FY26 Target, FY26 Actual YTD, FY26 Target YTD (was "Target, same
+months"), Achievement %, Variance; headers are buttons with an arrow on the active one; the total
+row is never sorted. Zone taps cycle North-first ... Central-first then back to the default (FY26
+Actual YTD desc); the selected zone leads, the rest follow N,S,W,E,C, each group by FY25 Actual
+desc; only zones visible under the Region filter are cycled. Cinema taps: PVR first, INOX first,
+default; brand = PVR if the name starts with PVR, INOX if it starts with INOX or contains INOX
+(189 / 146 / 335; METRO INOX Marine Lines is the one contains-match), A–Z within a brand. Numeric
+columns start descending and flip; "No base"/"N/A" rows are always last. Verified on the production
+build; totals/cards unchanged (Total LY 854.05, TY 458.59, Budget 1,024.86).
+
+## 2026-12-18 — Cinema page split into "Cinema Budget" landing + detail pages
+
+`/cinema-budget` (landing), `/cinema-budget/total|north|south|west|east|central` (detail),
+`/cinema-performance` redirects to `/cinema-budget`. Nav label stays "Cinemas"; its link still points at
+`/cinema-performance`, so the tab is not highlighted on the new routes (Layout.jsx was out of scope; the fix is
+changing that one `to`). Code: `src/pages/cinema/` (`cinemaModel.js` shared loaders/model/formatters,
+`CinemaLanding.jsx`, `CinemaDetail.jsx`); `CinemaPerformance.jsx` deleted. Both cubes
+(`cinemaActivationCube.json`, `cinemaRedemptionCube.json`) load lazily, only on these routes. FilterBar: all
+non-FY/Month/Region filters greyed on `/cinema-budget*`; Region also greyed on zone detail pages.
+Landing fits the viewport without scrolling (height measured from the viewport minus header/filter bar/footer,
+boxes are flex/grid children with clamp()/vh text). Redeemed % = RedemptionAmount (cohort ActivationPeriod =
+selected FY, months FY start..last selected month) / ActivationAmount over the same months; LY = previous FY
+cohort, same months; Pre-FY25 ignored; shown with one decimal, N/A if base 0 or cohort missing. Redemption is
+aggregated by the cube's own Region_Clean (8 redemption outlets are not in the activation cube; their rows still
+count in zone/total). Default state: Total 54.9/76.0, North 50.9/79.0, South 57.8/57.0, West 45.4/77.2,
+East 73.2/85.3, Central 34.2/N/A.
+
+## 2026-12-18 — Cinema Budget visual redesign (landing + detail), numbers unchanged
+
+Cinema page files only (`src/pages/cinema/`, new `cinemaUi.jsx` for the shared pill/bar/colour helpers). Landing:
+dark-slate gradient hero Total (gold edge, 32–56px TY, divider row, growth pill, achievement bar), zone boxes with
+`REGION_COLORS` top band + name chip, TY hero number, TY-vs-Budget bar, tinted 2x2 tile grid; connector bar is a
+gradient through the five zone colours with coloured stems. Detail: dark accent header band (zone colour mixed into
+navy; Total = slate/gold) with Back button and big TY; five KPI tiles (TY, Budget, Growth pill, Achievement + bar,
+Redeemed % + bar and "LY x% · ±y pts"); "LY actual" tile and the "FY25 Actual" column removed (the FY25 value is
+still used internally for the Zone-cycle ordering). Table header in the accent colour, alternating tinted rows,
+inline achievement bar, variance pills, larger bolder rows. No text below 13px (checked by computed font-size).
+Screenshots: scratchpad `cinema_shots/` (landing/total/north/central at 1366x768 and 1920x1080).
+
+## 2026-12-18 — Cinema Budget restyled sober (supersedes the colourful redesign above)
+
+Cinema page files only. One palette: header slate, cream page, white cards with hairline border + soft shadow,
+brand gold as the only accent; red/green only as coloured text with ▲/▼ on growth and variance (no pills, no
+fills). Per-zone colours, coloured bands/chips/tints and coloured connectors removed (connectors one neutral grey).
+Landing: slate Total banner with thin gold top rule; white zone boxes (small-caps name over a gold hairline, serif
+TY, gold bar on grey track + %, hairline 2x2 grid; cells have a min height so labels are never clipped; hover =
+light shadow + gold border). Detail: slate header band with gold rule, white KPI tiles, slate table header, zebra
+rows, neutral achievement bars, plain coloured variance text. Numbers unchanged. No text below 13px.
+Screenshots: scratchpad `cinema_shots_sober/`.
+
+## 2026-12-18 — Cinema Budget: sand fills, fixed row heights, aligned KPI tiles
+
+Cinema page files only. Landing Total banner, detail header band, table header and pinned total row use a light
+sand (#f0ebe0, the cream ~5% darker) with a 1px #d9d0bc border, dark-slate bold text, gold rule/progress kept.
+Table rows are a fixed 56px with every cell vertically centred; the Achievement cell is always number + bar slot
+(empty track for N/A / No base); sort arrows sit after the label in a reserved 16px slot so headers never shift.
+KPI tiles share one 3-row grid (label 22px / value 46px / footer 56px) so labels, values and bars line up.
+Screenshots: scratchpad `cinema_shots_sober/`.
+
+## 2026-12-21 — Cinema Budget renamed "Cinema Target"; West + Central merged; landing rebuilt
+
+Cinema page files, App.jsx routes, one-line nav `to` and FilterBar path regexes only. Routes: `/cinema-target`,
+`/cinema-target/north|south|east|west-central|total`; `/cinema-budget*` and `/cinema-performance` redirect to
+`/cinema-target`. The nav tab now highlights on these routes. "Budget" -> "Target" everywhere (`kpi.budget` is `kpi.target`).
+`GROUPS` (cinemaModel.js) = North, South, East, West + Central (WEST+CENTRAL zones combined); cinemas keep their real zone in
+the table; the Zone sort cycles groups in that order. Region filter still lists WEST and CENTRAL separately; the West + Central
+box is highlighted if either is selected. Landing: Total banner (navy gradient brand block with SVG ticket + seat rows, Target /
+Actual / Achievement), grey connectors, four boxes, Regional Target Achievement panel (desc, N/A last, unselected dimmed); no
+scroll at 1920x1080, 1536x864, 1366x768. Palette constants in cinemaUi.jsx now the spec's navy #172433 / gold #c7952e.
+Verified: Total 1,025 / 459 / 45%; boxes N 171/419/503/34, S 104/125/150/70, E 78/90/108/72, W+C 105/219/263/40; panel order
+East, South, W+C, North; detail cinema counts 335 / 111 / 91 (W+C Redeemed 45.0% vs 77.2%, growth -52%). Zero console errors.
+Boxes show whole lakhs (fmtAmt0), so W+C reads 105/219/263, not 105.22/219.35/263.22.
+
+## 2026-12-21 — Cinema Target detail pages rebuilt to the regional reference (5 pages, one template)
+
+`CinemaDetail.jsx` rewritten (landing, routes, calculations and data files untouched; `cinemaModel.js` only gained exports:
+`byMonth` per cinema, `chartMonths`, `hasMonth`, `sameMonthsNoYear`, `shiftYear`). Layout: hero banner (cream to dark brown, SVG seats,
+outline pin, region name + "Region" / "All zones" for Total, big actual), four KPI cards (Actual tinted, Target with the multiplier computed
+as target / LY and a tooltip, Achievement with bar, Redeemed % with "FY 25-26: x | Δ: y pts"), Monthly Performance Trend (gold bars with
+values, grey line with markers, months FY start to last selected month, months with no cube data stay empty), Cinemas Performance Summary
+(counts may overlap), and a 6-column table (Achievement % column removed). Sized in reference px via `--u` (width-based, 0.78-1.12px) and
+broken out of the 1400px container like the landing. Titles use Georgia; large figures use a Cambria/Times stack with lining numerals
+because Georgia's digits are old-style (Playfair was rolled back by request). Verified for North/South/East/West + Central/Total against the
+cubes; South "No FY 25-26 activity" shows 6.3% for 6/96 (brief said 6.2). Rounds in reference/rounds/regional/.
+
+## 2026-12-22 — Cinema Target fixes: no scroll, hero rebuilt, Total Cinemas, table fits, sideways-scroll root cause
+
+Cinema files only (`cinemaUi.jsx` gained `useClientWidth()`/`breakoutStyle()`). Root cause of any sideways scroll: both pages sized
+themselves with `vw` units, and `100vw` includes the scrollbar, so they overflowed by the scrollbar width whenever the page scrolled
+vertically; they now use the real client width (`document.documentElement.clientWidth`). Landing: `--u` is the smaller of the width scale
+and the free viewport height (measured, footer included) divided by `CONTENT_HEIGHT` (545 = screen height at --u 1px), so it fits with no
+scroll; banner/cards/panel tightened. Detail hero is three zones (text on cream | seat zone | solid dark region block); real chair SVG
+(backrest, headrest, cushion, armrests, 4 rows), fading in, ending 11-14px before the gold divider; title scales by container query so
+"West + Central" stays on one line. "Cinemas Performance Summary" is now "Total Cinemas": two tiles, FY 25-26 = cinemas with fy25 > 0,
+FY 26-27 = cinemas with ty > 0. Table: percentage widths (9/33/16/16/16/10), fixed layout, cinema names clamp to 2 lines, 56px rows,
+scrollbar-gutter stable (header and rows identical width). Removed the two note lines, the Redeemed delta, the Target multiplier line.
+Actual/Target cards carry the "Apr-Nov 26" tag beside the title. Playwright's headless Chromium hides scrollbars by default: test with
+`ignoreDefaultArgs: ['--hide-scrollbars']` to see real ones. Total Cinemas (25-26/26-27): North 108/100, South 91/90, East 37/31,
+W+C 90/67, Total 326/288. Screenshots in reference/rounds/fixes/.
+
+## 2026-12-22 — Cinema Target: landing fills the screen, card footer reworded, KPI swap, photo hero
+
+Cinema files only. **Landing** is a flex column whose height is exactly the free viewport height (measured: viewport minus everything above,
+main padding and the footer); the banner, cards row and panel grow with `flex: 1 : 2.2 : 1.4` from their natural size, and the scale unit is
+`min(width scale * 1.08, free height / CONTENT_HEIGHT)`, so nothing clips. Footer bottom edge is 4px from the viewport bottom at all five test sizes.
+Card footer: left "Target (YTD Nov 26)", right "LYTD Nov 25" (`model.ytdLabel` / `lytdLabel`, from the data); old "FY 25-26" label and tooltip removed.
+**Detail**: first two KPI cards swapped (Target, Actual; tint stays on Actual). **Hero** now uses `src/assets/cinema-seats-haze.webp`
+(1600x533, ~13 KB, made from the source PNG, kept at `References for redesign/Velvet Seats in Cinematic Haze (source).png` because `dist/` is wiped by
+every build). Layout: text column (48%, cream) | transition zone (cream -> near-black #120d0b gradient, photo on top with an eased mask that
+ends 14px before the divider, warm right edge darkened) | region block on solid #120d0b. The photo exists only inside the zone so the title can never
+overlap it; title/subtitle scale by container query and stay on one line. Hero min height 130px. The old SVG chairs are gone.
+
+## 2026-12-22 — Cinema Target landing: bottom panel is now "Monthly Target vs Actual"
+
+`CinemaLanding.jsx` (+ `tyMonths` added to the model in `cinemaModel.js`). The "Regional Target Achievement" panel and its `panel` computation
+are deleted; the same slot holds a Recharts grouped bar chart: one group per selected month, Target (sand, gold-brown outline) then Actual (gold).
+Monthly Target = 1.2 x same month last year summed over the Region-filtered cinemas (so the bars sum to the Total Target card); Actual = that month.
+Achievement % sits under each month label ("N/A" when target is 0); zero-value bars get no label. Month names come from a fixed Jan–Dec list (en-IN gives "Sept").
+The screen also reaches ~12px above the footer text (negative bottom margin eats main's bottom padding + footer top padding), so no empty band
+below the panel; page height is unchanged (no scroll). `CONTENT_HEIGHT` is now 583. Checked: default months 47.6/153.4 ... 60.4/35.2, Nov only
+60.4/35.2 (171%), North, FY 25-26 (12 months, no clipping), 5 viewports, zero console errors.
+
+## 2026-12-22 — Cinema Target hygiene pass: one period label, region cards reworked, chart fills the screen
+
+Cinema files only (`cinemaModel.js`, `cinemaUi.jsx`, `CinemaLanding.jsx`, `CinemaDetail.jsx`). **`periodLabel(selectedMonths, fy)`** (cinemaModel.js) is the single
+label for the selected months: continuous from Apr -> "YTD Nov 26"; one month -> "Nov 26"; otherwise "Apr–May, Aug–Nov 26" (fixed Jan–Dec names; en-IN's "Sept" is not
+used). `model.periodLabel` replaces `periodLine`/`tyRange`/`bannerRange`/`ytdLabel`/`lytdLabel`/`sameMonths*` (all deleted, with `monthsRange/NoYear/Banner`).
+Redeemed % uses `model.redeemedPeriodLabel` (its window is always FY start -> last selected month, so it reads "YTD Nov 26" even with a gap selection). The "vs ..." text is gone.
+**`FitText`** (cinemaUi.jsx): one-line label that steps its font down (min 10px) until the text (measured with a Range, since scrollWidth rounds) fits its container;
+must sit in a block whose width doesn't depend on the text. Used for every place that shows the label. Landing: Target/Actual banner labels, banner "YTD NOV 26 | ₹ IN LAKHS",
+region cards; detail: KPI labels, hero subtitle, hero "Actual (...)" label (zero-intrinsic-width wrapper so it never widens the region block).
+**Region cards**: Actual (big) | Target (smaller) with a divider, then the achievement badge, then the bar last at the bottom edge; LYTD column removed.
+**Layout**: the Layout footer is hidden on the landing via a `<style>footer{display:none}</style>` rendered by the page (Layout.jsx untouched); its text sits in the title row
+(10px, right-aligned). Root height = viewport - top - 16px, negative bottom margin cancels main's padding; banner (126u) and cards (232u) are fixed, the chart panel is
+`flex: 1 1 0` and takes the rest. Chart: Y axis from 0 with round ticks (`niceAxis`, smallest 1/2/2.5/5 x 10^n step with <= 5 intervals), label font scales with bar width,
+narrow bars drop the "₹ … L" decoration. Verified at 5 viewports (no scroll, panel bottom 16px from the viewport bottom) and all five detail pages with default, gap
+(Apr–May, Aug–Nov 26) and Nov-only selections at 1774 and 1366: no overflow, labels fit (smallest 10.3px on the cards at 1366 with the gap label), zero console errors.
+
+## 2026-12-22 — Cinema Target landing: Monthly chart is now a line chart; region-card labels shortened; bold period label
+
+`CinemaLanding.jsx` only. "Monthly Target vs Actual" is a Recharts `LineChart`: Actual solid gold 2.5px with filled dots, Target dashed dark sand (`TARGET_LINE` #9a7a45) 2px with hollow dots; same data, same Y axis (0, 50, 100 ...), achievement % under each month, same tooltip. A month with no target (no last-year base) has no Target point (not a point at 0). Value labels ("₹153", no L) at every point: the higher point of a month gets its label above its dot, the lower one below; if the axis is too close for a below-label (small values on a short chart, e.g. Nov Target 35.2 at 1366x768) the label goes beside the dot (right for the last month, left otherwise). The plot height is measured with a ResizeObserver to know where the baseline is. Region cards now say just "Actual" / "Target" (banner and detail labels unchanged). The period label beside the page title is bold, non-italic, `FitText` in a fixed-width box. Verified at 5 viewports x default/Nov only/gap/FY 25-26: no scroll, panel 16px above the viewport bottom, no label overlapping a label, dot or the axis; zero console errors. Screenshots in reference/rounds/line/.
+
+## 2026-12-22 — Cinema Target landing: tighter region cards, bigger line chart, halo labels
+
+`CinemaLanding.jsx` only. Region cards are `u(188)` tall (was 232) with less padding; card figures are ~11% smaller (44->39, 36->32) at weight 600 (`fontWeight` after the `FIG` spread, which sets 700); `CONTENT_HEIGHT` is 575. The chart panel gets the freed height and less padding; plot area (gridlines) measures 196px at 1366x768 and 205px at 1774x887. Y axis: ticks every 50 once the data passes 75, domain top = first tick strictly above the highest value (smaller ranges, e.g. Nov only, keep the 1-2-2.5-5 steps; a 0/50/100 axis for a max of 60 would waste half the plot). X padding = half a group width each side. Point labels: 10.5px (10 with 12 months), weight 500, in the line's dark colour (`ACTUAL_TXT`, `TARGET_TXT`), white halo via stroke + paint-order. Higher point above its dot, lower below, 10px clear; if below would cross the axis the gap tightens to 7 then 4, only then the label moves beside the dot (right for the last month, left otherwise). Target dots must set `strokeDasharray: '0'` or they inherit the line's dashes. Automatic check (label boxes vs getPointAtLength samples of both lines every 2px, other labels, dots, axis labels, plot edges) at 5 viewports x default/Nov/gap/FY 25-26: zero hits. Scratch script: scratchpad `ln.cjs`.
+
 ## Deployment
 
 GitHub → Vercel, auto-deploy on push to `main`. `vercel.json` has the SPA
