@@ -10228,6 +10228,12 @@ A second deployment serves only the Cinema Target pages. The gift card app and `
 - **Landing, cinema mode (2026-12-22):** the title row ("Cinema Target", period label, footer text) is removed (`!CINEMA` in `CinemaLanding.jsx`); the freed ~46u goes to the region cards (212u instead of 188u) and the chart. Chart value labels now end in " L" (both builds), and each label also avoids sitting on the line segments next to its dot (candidate above/below positions tested against both neighbouring segments, so a lone low point at the bottom of a V gets its label below).
 - The shared cube loader is `pages/cinema/cinemaData.js` (`loadOnce`), used by both `cinemaModel.js` and `CinemaFilterContext.jsx`, so each cube is requested once.
 
+## 2026-12-23 — Cinema landing: whole-number chart labels, Target | Actual card order; merged-outlet cubes prepared
+
+Shared Cinema page change (both builds). "Monthly Target vs Actual" point labels are now whole numbers on both lines (`valText` = `Math.round`; tooltips keep one decimal). Region cards show Target (left, smaller) | Actual (right, larger). Checked on both builds at 1920x1080, 1774x887, 1536x864, 1366x768 x default/Nov/gap/FY 25-26: no scroll, panel 16px from the bottom, zero label overlaps, zero console errors. Note: Aug Actual is 45.461 so it reads ₹45 L (not 46).
+
+Outlet merge (INOX-5433-PVR INOX GATEWAY HYDERABAD-Y JUNCTION -> INOX Ashoka One Mall Kukatpally Y Junction): merged cubes are in `reference/merged-cubes/` for verification; `public/data/` is NOT yet replaced. The outlet-name cleaning step lives in the external pipeline, not this repo, so the rule must be added there.
+
 ## Which build does my change affect?
 
 Two builds come from one repo (see "Cinema deployment" above). Before editing, decide which scope the change is in:

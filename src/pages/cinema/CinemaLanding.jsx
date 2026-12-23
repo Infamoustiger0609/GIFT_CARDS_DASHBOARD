@@ -60,16 +60,16 @@ function RegionBox({ to, group, kpi, dim, label }) {
         <span className="font-extrabold whitespace-nowrap uppercase" style={{ fontSize: t(23.3), letterSpacing: 0 }}>{group.label}</span>
       </div>
       <div className="flex-1 min-h-0 flex flex-col justify-between" style={{ padding: `${u(6)} ${u(12)} ${u(9)}` }}>
-        {/* Actual (big, left) | Target (smaller, right) */}
+        {/* Target (smaller, left) | Actual (big, right) */}
         <div className="grid relative text-center" style={{ gridTemplateColumns: '1fr 1fr' }}>
           <div className="absolute left-1/2 top-[6%] h-[88%] w-px" style={{ background: '#cfc9bb' }} />
           <div className="min-w-0" style={{ padding: `0 ${u(3)}` }}>
-            <div className="font-semibold whitespace-nowrap tabular-nums" style={{ ...FIG, fontSize: t(39), fontWeight: 600, lineHeight: 1.05 }}>{fmtAmt0(kpi.ty)}</div>
-            <FitText size={t(19)} style={{ color: SOFT, lineHeight: 1.3, marginTop: u(4) }}>Actual</FitText>
-          </div>
-          <div className="min-w-0" style={{ padding: `0 ${u(3)}` }}>
             <div className="font-semibold whitespace-nowrap tabular-nums" style={{ ...FIG, fontSize: t(32), fontWeight: 600, lineHeight: 1.05, paddingTop: u(4) }}>{fmtAmt0(kpi.target)}</div>
             <FitText size={t(19)} style={{ color: SOFT, lineHeight: 1.3, marginTop: u(4) }}>Target</FitText>
+          </div>
+          <div className="min-w-0" style={{ padding: `0 ${u(3)}` }}>
+            <div className="font-semibold whitespace-nowrap tabular-nums" style={{ ...FIG, fontSize: t(39), fontWeight: 600, lineHeight: 1.05 }}>{fmtAmt0(kpi.ty)}</div>
+            <FitText size={t(19)} style={{ color: SOFT, lineHeight: 1.3, marginTop: u(4) }}>Actual</FitText>
           </div>
         </div>
         {/* achievement badge, then the bar as the last element at the card's bottom edge */}
@@ -211,7 +211,8 @@ function MonthlyPanel({ data, cur }) {
   const axis = niceAxis(Math.max(0, ...data.flatMap((d) => [d.target, d.actual])))
   // A month with no target (no last-year base) has no Target point, instead of a point at 0.
   const plot = data.map((d) => ({ ...d, tgtPlot: d.target > 0 ? d.target : null }))
-  const valText = (v) => `₹${v >= 100 ? Math.round(v).toLocaleString('en-IN') : v.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} L`
+  // On-chart point labels are whole numbers at every value (tooltips keep one decimal via lacsLabel).
+  const valText = (v) => `₹${Math.round(v).toLocaleString('en-IN')} L`
   // Value label at every point, small and light, in its line's colour with a white halo (a line may pass behind
   // the halo, never through the text). The higher point of a month gets its label above its dot, the lower one
   // below it (equal values: Target above, Actual below), 10px clear of the dot. If that would cross the x axis
